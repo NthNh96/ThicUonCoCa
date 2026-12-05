@@ -1,0 +1,153 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Auto Dim Tường - Revit 2024"
+        Width="440"
+        SizeToContent="Height"
+        ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen"
+        Background="#F7F8FA"
+        FontFamily="Segoe UI"
+        FontSize="12.5">
+    <Window.Resources>
+        <Style TargetType="GroupBox">
+            <Setter Property="Margin" Value="0,0,0,10"/>
+            <Setter Property="Padding" Value="10,8,10,8"/>
+            <Setter Property="BorderBrush" Value="#D0D7DE"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Background" Value="White"/>
+        </Style>
+        <Style TargetType="RadioButton">
+            <Setter Property="Margin" Value="0,3,0,3"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style TargetType="CheckBox">
+            <Setter Property="Margin" Value="0,4,0,4"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+    </Window.Resources>
+
+    <StackPanel Margin="16">
+        <!-- Header -->
+        <TextBlock Text="TỰ ĐỘNG DIM TƯỜNG (AUTO DIM WALL)"
+                   FontSize="15"
+                   FontWeight="Bold"
+                   Foreground="#1F2937"
+                   Margin="0,0,0,2"/>
+        <TextBlock x:Name="txt_status"
+                   Text="Revit 2024 • pyRevit 7.0"
+                   FontSize="11.5"
+                   Foreground="#6B7280"
+                   Margin="0,0,0,12"/>
+
+        <!-- Scope -->
+        <GroupBox Header="1. Phạm vi tường cần Dim">
+            <StackPanel>
+                <RadioButton x:Name="rb_scope_pick"
+                             GroupName="Scope"
+                             Content="Chọn tường thủ công (hoặc tường đang chọn)"
+                             IsChecked="True"/>
+                <RadioButton x:Name="rb_scope_view"
+                             GroupName="Scope"
+                             Content="Tất cả tường thẳng trong View hiện tại"/>
+            </StackPanel>
+        </GroupBox>
+
+        <!-- Mode -->
+        <GroupBox Header="2. Chế độ Dim tường">
+            <StackPanel>
+                <RadioButton x:Name="rb_mode_chain"
+                             GroupName="Mode"
+                             Content="Dim chuỗi tường + các tường vuông góc giao cắt"
+                             IsChecked="True"/>
+                <RadioButton x:Name="rb_mode_length"
+                             GroupName="Mode"
+                             Content="Dim chiều dài tổng từng đoạn tường"/>
+                <RadioButton x:Name="rb_mode_thickness"
+                             GroupName="Mode"
+                             Content="Dim bề dày tường (Exterior - Interior)"/>
+                <Separator Margin="0,6,0,4" Background="#E5E7EB"/>
+                <CheckBox x:Name="chk_add_overall"
+                          Content="Thêm đường Dim tổng bên ngoài (khi chọn Dim chuỗi)"
+                          IsChecked="True"/>
+                <CheckBox x:Name="chk_flip_side"
+                          Content="Đảo phía đặt đường Dim (Flip Side)"
+                          IsChecked="False"/>
+            </StackPanel>
+        </GroupBox>
+
+        <!-- Parameters -->
+        <GroupBox Header="3. Thông số kích thước">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="210"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="30"/>
+                    <RowDefinition Height="30"/>
+                    <RowDefinition Height="30"/>
+                    <RowDefinition Height="32"/>
+                </Grid.RowDefinitions>
+
+                <TextBlock Grid.Row="0" Grid.Column="0"
+                           Text="Khoảng cách Offset (mm):"
+                           VerticalAlignment="Center"/>
+                <TextBox x:Name="tb_offset_mm"
+                         Grid.Row="0" Grid.Column="1"
+                         Text="600"
+                         Height="24"
+                         VerticalContentAlignment="Center"
+                         Padding="6,0"/>
+
+                <TextBlock Grid.Row="1" Grid.Column="0"
+                           Text="Khoảng cách 2 lớp Dim (mm):"
+                           VerticalAlignment="Center"/>
+                <TextBox x:Name="tb_spacing_mm"
+                         Grid.Row="1" Grid.Column="1"
+                         Text="400"
+                         Height="24"
+                         VerticalContentAlignment="Center"
+                         Padding="6,0"/>
+
+                <TextBlock Grid.Row="2" Grid.Column="0"
+                           Text="Chiều dài tường tối thiểu (mm):"
+                           VerticalAlignment="Center"/>
+                <TextBox x:Name="tb_min_length_mm"
+                         Grid.Row="2" Grid.Column="1"
+                         Text="300"
+                         Height="24"
+                         VerticalContentAlignment="Center"
+                         Padding="6,0"/>
+
+                <TextBlock Grid.Row="3" Grid.Column="0"
+                           Text="Kiểu Dimension (Dim Type):"
+                           VerticalAlignment="Center"/>
+                <ComboBox x:Name="cb_dim_type"
+                          Grid.Row="3" Grid.Column="1"
+                          Height="25"
+                          VerticalContentAlignment="Center"/>
+            </Grid>
+        </GroupBox>
+
+        <!-- Action Buttons -->
+        <StackPanel Orientation="Horizontal"
+                    HorizontalAlignment="Right"
+                    Margin="0,6,0,0">
+            <Button x:Name="btn_cancel"
+                    Content="Hủy"
+                    Width="90"
+                    Height="32"
+                    Margin="0,0,8,0"
+                    Background="#FFFFFF"
+                    BorderBrush="#CBD5E1"/>
+            <Button x:Name="btn_run"
+                    Content="Thực hiện Dim"
+                    Width="125"
+                    Height="32"
+                    FontWeight="SemiBold"
+                    Foreground="White"
+                    Background="#2563EB"
+                    BorderBrush="#1D4ED8"/>
+        </StackPanel>
+    </StackPanel>
+</Window>

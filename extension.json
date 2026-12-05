@@ -1,0 +1,16 @@
+﻿{
+    "builtin":  "False",
+    "default_enabled":  "True",
+    "type":  "extension",
+    "rocket_mode_compatible":  "True",
+    "name":  "ThicUonCoCa",
+    "description":  "B盻・cﾃｴng c盻･ t盻ｱ ﾄ黛ｻ冢g Dim Tﾆｰ盻拵g vﾃ Dim C盻ｭa cho Revit 2024 (pyRevit 7.0).",
+    "author":  "Nam lele",
+    "author_profile":  "",
+    "url":  "",
+    "website":  "",
+    "image":  "",
+    "dependencies":  [
+
+                     ]
+}
