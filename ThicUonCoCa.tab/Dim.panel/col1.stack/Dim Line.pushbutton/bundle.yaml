@@ -1,0 +1,5 @@
+title: "Dim Line"
+tooltip: >-
+  Tự động tạo đường kích thước (Dimension) cho các đường Line (Detail Line / Model Line) và Grid trong View hiện hành trên Revit 2024 (pyRevit 7.0).
+  Tự động bắt Grid khi Line trùng với Grid, gộp các dim thẳng hàng và không tạo dim trùng lặp.
+context: doc-project

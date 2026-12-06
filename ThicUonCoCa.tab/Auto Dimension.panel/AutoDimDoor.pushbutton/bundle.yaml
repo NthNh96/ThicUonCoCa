@@ -1,6 +1,0 @@
-title: "Auto Dim\nCửa"
-tooltip: >-
-  Tự động tạo đường kích thước (Dimension) cho Cửa trên mặt bằng Revit 2024.
-  Hỗ trợ: Dim định vị mép cửa, Dim định vị tim cửa trên tường, và Dim bề rộng cửa.
-author: "Nam lele"
-context: doc-project

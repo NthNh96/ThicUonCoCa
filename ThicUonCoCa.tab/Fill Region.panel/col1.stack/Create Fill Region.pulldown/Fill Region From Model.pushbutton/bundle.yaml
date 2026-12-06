@@ -1,0 +1,6 @@
+title: "Fill Region from Model"
+tooltip: >-
+  Quét chọn đối tượng thuộc cả Model Host và Model Link trên Mặt bằng, Mặt cắt,
+  Mặt đứng hoặc Detail để tự động gộp biên dạng (Boolean Union) và tạo thành
+  1 Filled Region duy nhất bám sát hình học đối tượng.
+context: doc-project

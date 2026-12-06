@@ -1,0 +1,7 @@
+title: "Core\nCenterLine"
+tooltip: >-
+  Vẽ Detail Line tại vị trí Core Centerline của tường hiển thị trong View Mặt bằng (Plan) hoặc Mặt cắt (Section) trên Revit 2024.
+  - Hỗ trợ cả chế độ Mặt bằng (Floor/Ceiling/Area Plan) và Mặt cắt (Section).
+  - Tự động gộp các đoạn thẳng hàng nối liền (kể cả Disallow Join).
+  - Trim/extend tại các giao điểm và tự động extend các line gần sát tường ngoài chạm tới Core Centerline của tường ngoài.
+context: doc-project

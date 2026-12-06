@@ -1,0 +1,9 @@
+title: "Dim Door/Win (Line)"
+tooltip: >-
+  Tự động tạo đường kích thước (Dimension) cho Cửa đi, Cửa sổ, Vách kính (Curtain Wall) và Đố cửa (Mullion) neo trực tiếp vào Detail Line / Model Line và Grid (không dim tường) trên Revit 2024 (pyRevit 7.0).
+  - Dim từ Grid và Detail/Model Line tới cửa (ưu tiên Grid khi Line trùng Grid, bỏ qua hoàn toàn tường).
+  - Tự động lọc Line theo vùng chọn hoặc Line Style.
+  - Tự động dim thêm độ mở lọt lòng cho cửa lùa (có tiền tố "有効").
+  - Tự động dim 2 lớp cho hệ cửa nhiều cánh / đố cửa / vách kính (khoảng cách 2 lớp = 3mm x tỉ lệ view).
+  - Tự động gộp các dim thẳng hàng và hạn chế chồng chéo (kể cả với các đường Dim Line sẵn có).
+context: doc-project

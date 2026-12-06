@@ -1,0 +1,7 @@
+title: "Dim Wall"
+tooltip: >-
+  Tự động tạo đường kích thước (Dimension) cho Tường trong View hiện hành trên Revit 2024 (pyRevit 7.0).
+  Hỗ trợ 2 chế độ:
+  1. Dim khoảng cách các tường ngăn phòng (tự động bắt Grid khi Core Centerline trùng Grid, gộp các dim thẳng hàng).
+  2. Dim tường biên / tường bao cột phía trong tường ngoài (dim từ trục tới mặt tường).
+context: doc-project

@@ -1,0 +1,7 @@
+title: "Dim Ref Plane"
+tooltip: >-
+  Tự động tạo chuỗi Dimension cho Reference Plane trên Revit 2024 (pyRevit 7.0).
+  - Hỗ trợ quét chọn bằng chuột (CTRL thêm / SHIFT bỏ chọn, highlight xanh lá), chọn toàn View hoặc dùng vùng chọn sẵn.
+  - Tự động nhận diện mặt ngoài kể cả góc lõm chữ L, khe chữ U, mặt bằng giật cấp; gộp cụm thẳng hàng thành 1 dim liên tục.
+  - Chống đè số dim trên cùng 1 chuỗi dim và tắt leader dim.
+context: doc-project

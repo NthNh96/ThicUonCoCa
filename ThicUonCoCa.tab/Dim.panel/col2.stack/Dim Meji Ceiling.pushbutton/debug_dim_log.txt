@@ -1,0 +1,92 @@
+=== DEBUG LOG DIM MEJI CEILING ===
+View: tran | Scale: 1:100 | Target ceilings: 15 | Existing 4方向: 0 | Existing visible Dims: 0
+
+[Ceiling ID=57562275] center=(12433.8, 7126.5)mm | existing_sym=-1 | hasH=False | hasV=False
+  fam_refs=2 | sides(L=10062.5, R=14805.0, D=5062.5, U=8925.5) | offDown=560.0mm offRight=560.0mm
+  H-Dim OK (ID=57630390)
+  V-Dim OK (ID=57630391)
+  HatchAlign: ready=True moved=False
+
+[Ceiling ID=57562286] center=(6233.8, 17925.0)mm | existing_sym=-1 | hasH=False | hasV=False
+  fam_refs=2 | sides(L=4195.0, R=7855.0, D=17045.0, U=18805.0) | offDown=560.0mm offRight=560.0mm
+  H-Dim OK (ID=57630557)
+  V-Dim OK (ID=57630558)
+  HatchAlign: ready=True moved=False
+
+[Ceiling ID=57562295] center=(4016.2, 2213.1)mm | existing_sym=-1 | hasH=False | hasV=False
+  fam_refs=2 | sides(L=195.0, R=7837.5, D=612.5, U=4637.5) | offDown=560.0mm offRight=560.0mm
+  H-Dim OK (ID=57630724)
+  V-Dim OK (ID=57630725)
+  HatchAlign: ready=True moved=False
+
+[Ceiling ID=57562310] center=(12433.8, 1783.7)mm | existing_sym=-1 | hasH=False | hasV=False
+  fam_refs=2 | sides(L=10062.5, R=14805.0, D=195.0, U=3527.5) | offDown=560.0mm offRight=560.0mm
+  H-Dim OK (ID=57630891)
+  V-Dim OK (ID=57630892)
+  HatchAlign: ready=True moved=False
+
+[Ceiling ID=57562321] center=(2283.8, 13983.8)mm | existing_sym=-1 | hasH=False | hasV=False
+  fam_refs=2 | sides(L=195.0, R=3955.0, D=13162.5, U=14805.0) | offDown=560.0mm offRight=560.0mm
+  H-Dim OK (ID=57631058)
+  V-Dim OK (ID=57631059)
+  HatchAlign: ready=True moved=False
+
+[Ceiling ID=57562330] center=(6233.8, 14058.8)mm | existing_sym=-1 | hasH=False | hasV=False
+  fam_refs=2 | sides(L=4045.0, R=7855.0, D=13162.5, U=14955.0) | offDown=560.0mm offRight=560.0mm
+  H-Dim OK (ID=57631225)
+  V-Dim OK (ID=57631226)
+  HatchAlign: ready=True moved=False
+
+[Ceiling ID=57562339] center=(5122.0, 16000.0)mm | existing_sym=-1 | hasH=False | hasV=False
+  fam_refs=2 | sides(L=4195.0, R=6049.0, D=15051.0, U=16949.0) | offDown=560.0mm offRight=560.0mm
+  H-Dim OK (ID=57631392)
+  V-Dim OK (ID=57631393)
+  HatchAlign: ready=True moved=False
+
+[Ceiling ID=57562357] center=(4016.2, 11991.3)mm | existing_sym=-1 | hasH=False | hasV=False
+  fam_refs=2 | sides(L=195.0, R=7837.5, D=10945.0, U=13037.5) | offDown=560.0mm offRight=560.0mm
+  H-Dim OK (ID=57631559)
+  V-Dim OK (ID=57631560)
+  HatchAlign: ready=True moved=False
+
+[Ceiling ID=57562368] center=(6241.2, 9958.7)mm | existing_sym=-1 | hasH=False | hasV=False
+  fam_refs=2 | sides(L=4645.0, R=7837.5, D=9062.5, U=10855.0) | offDown=560.0mm offRight=560.0mm
+  H-Dim OK (ID=57631726)
+  V-Dim OK (ID=57631727)
+  HatchAlign: ready=True moved=False
+
+[Ceiling ID=57562384] center=(7000.0, 16000.0)mm | existing_sym=-1 | hasH=False | hasV=False
+  fam_refs=2 | sides(L=6145.0, R=7855.0, D=15045.0, U=16955.0) | offDown=560.0mm offRight=560.0mm
+  H-Dim OK (ID=57631893)
+  V-Dim OK (ID=57631894)
+  HatchAlign: ready=True moved=False
+
+[Ceiling ID=57562391] center=(11212.5, 17719.3)mm | existing_sym=-1 | hasH=False | hasV=False
+  fam_refs=2 | sides(L=10051.0, R=12374.0, D=17051.0, U=18805.0) | offDown=560.0mm offRight=560.0mm
+  H-Dim OK (ID=57632060)
+  V-Dim OK (ID=57632061)
+  HatchAlign: ready=True moved=False
+
+[Ceiling ID=57562400] center=(12425.0, 16014.8)mm | existing_sym=-1 | hasH=False | hasV=False
+  fam_refs=2 | sides(L=10045.0, R=14805.0, D=15074.5, U=16955.0) | offDown=560.0mm offRight=560.0mm
+  H-Dim OK (ID=57632227)
+  V-Dim OK (ID=57632228)
+  HatchAlign: ready=True moved=False
+
+[Ceiling ID=57565246] center=(4106.2, 7180.0)mm | existing_sym=-1 | hasH=False | hasV=False
+  fam_refs=2 | sides(L=375.0, R=7837.5, D=6645.0, U=7715.0) | offDown=560.0mm offRight=560.0mm
+  H-Dim OK (ID=57632394)
+  V-Dim OK (ID=57632395)
+  HatchAlign: ready=True moved=False
+
+[Ceiling ID=57565261] center=(6241.2, 6090.0)mm | existing_sym=-1 | hasH=False | hasV=False
+  fam_refs=2 | sides(L=4645.0, R=7837.5, D=5295.0, U=6555.0) | offDown=560.0mm offRight=560.0mm
+  H-Dim OK (ID=57632561)
+  V-Dim OK (ID=57632562)
+  HatchAlign: ready=True moved=False
+
+[Ceiling ID=57566668] center=(4500.0, 8365.0)mm | existing_sym=-1 | hasH=False | hasV=False
+  fam_refs=2 | sides(L=3632.5, R=5367.5, D=7792.5, U=8937.5) | offDown=560.0mm offRight=560.0mm
+  H-Dim OK (ID=57632728)
+  V-Dim OK (ID=57632729)
+  HatchAlign: ready=True moved=False
