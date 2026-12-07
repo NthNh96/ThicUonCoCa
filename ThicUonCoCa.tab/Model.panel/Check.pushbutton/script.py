@@ -31,12 +31,6 @@ from Autodesk.Revit.DB import ElementId, XYZ
 from Autodesk.Revit.UI import ExternalEvent, IExternalEventHandler
 from pyrevit import forms, revit
 
-if "model_checker" in sys.modules:
-    try:
-        del sys.modules["model_checker"]
-    except Exception:
-        pass
-
 from model_checker import (
     OVERRIDE_COLORS,
     apply_fixes,
@@ -363,7 +357,7 @@ class CheckModelWindow(forms.WPFWindow):
             _,
         ) = self._get_options()
 
-        fixed_count, failed_count, fixed_ids, diag_notes = apply_fixes(
+        fixed_count, failed_count, fixed_ids = apply_fixes(
             doc, selected_items, step_mm, max_tol_mm,
             straighten, check_hosted, override_color_rgb=override_rgb,
         )
@@ -382,8 +376,6 @@ class CheckModelWindow(forms.WPFWindow):
             msg += u"\nĐã Override màu {0} đối tượng thay đổi trên View hiện hành.".format(fixed_count)
         if failed_count > 0:
             msg += u"\nCó {0} đối tượng không thể di chuyển (do bị ràng buộc hoặc Pin).".format(failed_count)
-        if diag_notes:
-            msg += u"\n\n[Chi tiết đối tượng chưa về đúng số đích]:\n" + u"\n".join(diag_notes[:10])
         MessageBox.Show(msg, u"Check Model - Hoàn tất", MessageBoxButton.OK, MessageBoxImage.Information)
 
     def execute_zoom_in_revit(self, uidoc, doc, target_items):

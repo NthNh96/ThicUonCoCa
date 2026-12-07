@@ -36,7 +36,6 @@ from Autodesk.Revit.DB import (
     StorageType,
     SubTransaction,
     Transaction,
-    TransactionGroup,
     ViewDetailLevel,
     ViewType,
     Wall,
@@ -301,79 +300,9 @@ def _pick_two_independent_groups(groups):
     return [g1]
 
 
-SMALL_MOVE_THRESHOLD_FT = 1e-4
-TWO_STEP_NUDGE_FT = 0.05  # ~15.24 mm: >> ShortCurveTolerance & 1e-9 ft cua Revit
-
-
-def _is_valid_05_distance(dist_mm):
-    """Kiem tra so mm da dung quy tac 0 va 5 hay chua:
-    - So nguyen co hang don vi la 0 hoac 5 (boi cua 5): vd 100, 105, 1400, 1700 -> DUNG
-    - So ket thuc dung bang .5 (chu so thap phan dau tien la 5): vd 101.5, 567.5 -> DUNG
-    - Con lai (101, 102, 101.1, 1660.00000001...) -> SAI (hien ra de lam tron)
-    """
-    a = abs(dist_mm)
-    nearest_half = math.floor(a) + 0.5
-    if abs(a - nearest_half) <= MIN_EPS_MM:
-        return True
-    nearest_5 = round(a / 5.0) * 5.0
-    if abs(a - nearest_5) <= MIN_EPS_MM:
-        return True
-    return False
-
-
 def _round_delta_mm(dist_mm, step_mm):
-    if _is_valid_05_distance(dist_mm):
-        return dist_mm, 0.0
-
-    if step_mm >= 5.0:
-        target_mm = round(dist_mm / step_mm) * step_mm
-    elif abs(step_mm - 0.5) < 1e-6:
-        sign = 1.0 if dist_mm >= 0.0 else -1.0
-        a = abs(dist_mm)
-        cand_5 = round(a / 5.0) * 5.0
-        cand_half_lo = math.floor(a) + 0.5
-        cand_half_hi = cand_half_lo - 1.0 if cand_half_lo > a else cand_half_lo + 1.0
-        best_a = cand_5
-        best_err = abs(a - cand_5)
-        for c in (cand_half_lo, cand_half_hi):
-            if c >= 0.0:
-                err = abs(a - c)
-                if err < best_err:
-                    best_err = err
-                    best_a = c
-        target_mm = sign * best_a
-    else:
-        target_mm = round(dist_mm / 5.0) * 5.0
-
+    target_mm = round(dist_mm / step_mm) * step_mm
     return target_mm, target_mm - dist_mm
-
-
-def _vec_len(v):
-    """Tinh do dai vector 3D bang Python math.sqrt (tranh nguong IsZeroLength 1e-9 ft cua Revit XYZ)."""
-    return math.sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z)
-
-
-def _vec_unit_scaled(v, scale_ft):
-    """Tra ve vector cung phuong v voi do dai scale_ft bang Python float (KHONG dung XYZ.Normalize())."""
-    length = _vec_len(v)
-    if length <= 1e-30:
-        return XYZ.Zero
-    factor = scale_ft / length
-    return XYZ(v.X * factor, v.Y * factor, v.Z * factor)
-
-
-def _safe_move_element(doc, el_id, move_vec):
-    """Di chuyen doi tuong an toan; dung Two-step Move khi vector sieu nho (< 1e-4 ft)."""
-    length = _vec_len(move_vec)
-    if length <= 1e-13:
-        return False
-    if length < SMALL_MOVE_THRESHOLD_FT:
-        nudge = _vec_unit_scaled(move_vec, TWO_STEP_NUDGE_FT)
-        ElementTransformUtils.MoveElement(doc, el_id, nudge)
-        ElementTransformUtils.MoveElement(doc, el_id, move_vec - nudge)
-    else:
-        ElementTransformUtils.MoveElement(doc, el_id, move_vec)
-    return True
 
 
 def _is_within_tol(delta_mm, max_tol_mm):
@@ -1638,188 +1567,11 @@ def _recompute_custom_move_for_current_pos(doc, el, item):
     return _compute_move_vec_from_axis_info(item.AxisInfo, signed_delta_mm)
 
 
-def _start_tx(doc, name):
-    t = Transaction(doc, name)
-    opts = t.GetFailureHandlingOptions()
-    opts.SetFailuresPreprocessor(WarningSwallower())
-    t.SetFailureHandlingOptions(opts)
-    t.Start()
-    return t
-
-
-def _measure_item_dist_mm(doc, item):
-    """Do lai khoang cach co dau (mm) hien tai tu item.PrimaryGrid den diem chuan cua doi tuong."""
-    g_ref = item.PrimaryGrid
-    if g_ref is None:
-        return None
-    el = doc.GetElement(item.ElementId)
-    if el is None:
-        return None
-
-    bic_int = get_id_val(el.Category.Id)
-    cur_pt = None
-    if bic_int in COLUMN_BICS:
-        cur_pt = get_column_center_point(el)
-    elif isinstance(el, Wall):
-        pts = get_wall_core_centerline_endpoints(el)
-        if pts is not None:
-            p0, p1 = pts
-            cur_pt = XYZ(0.5 * (p0.X + p1.X), 0.5 * (p0.Y + p1.Y), 0.5 * (p0.Z + p1.Z))
-    else:
-        loc = el.Location
-        if isinstance(loc, LocationCurve) and isinstance(loc.Curve, Line):
-            p0 = loc.Curve.GetEndPoint(0)
-            p1 = loc.Curve.GetEndPoint(1)
-            cur_pt = XYZ(0.5 * (p0.X + p1.X), 0.5 * (p0.Y + p1.Y), 0.5 * (p0.Z + p1.Z))
-        elif isinstance(loc, LocationPoint):
-            pt = loc.Point
-            host = getattr(el, "Host", None)
-            if isinstance(host, Wall) and bic_int in DOOR_WINDOW_BICS:
-                width_ft = get_door_window_width_ft(doc, el)
-                w_dir = item.AxisInfo.get("w_dir") if item.AxisInfo else None
-                if width_ft is not None and width_ft > 1e-6 and w_dir is not None:
-                    half_w = 0.5 * width_ft
-                    pa = XYZ(pt.X - half_w * w_dir[0], pt.Y - half_w * w_dir[1], pt.Z)
-                    pb = XYZ(pt.X + half_w * w_dir[0], pt.Y + half_w * w_dir[1], pt.Z)
-                    da = abs(g_ref.signed_dist_ft(pa.X, pa.Y))
-                    db = abs(g_ref.signed_dist_ft(pb.X, pb.Y))
-                    cur_pt = pa if da <= db else pb
-                else:
-                    cur_pt = pt
-            else:
-                cur_pt = pt
-
-    if cur_pt is None:
-        return None
-    return g_ref.signed_dist_ft(cur_pt.X, cur_pt.Y) * FT_TO_MM
-
-
-def _move_or_set_curve(doc, eid, mv):
-    """Uu tien gan truc tiep loc.Curve cho Wall thang de dat do chinh xac double tuyet doi;
-    fallback ve MoveElement cho cac doi tuong khac.
-    """
-    el = doc.GetElement(eid)
-    if isinstance(el, Wall):
-        loc = el.Location
-        if isinstance(loc, LocationCurve) and isinstance(loc.Curve, Line):
-            c = loc.Curve
-            p0 = c.GetEndPoint(0)
-            p1 = c.GetEndPoint(1)
-            new_line = Line.CreateBound(p0 + mv, p1 + mv)
-            loc.Curve = new_line
-            return
-    ElementTransformUtils.MoveElement(doc, eid, mv)
-
-
-def _run_move_batch(doc, move_tasks, diag_notes=None):
-    """Thuc thi danh sach (elem_id, move_vec, item_or_none) trong TransactionGroup hien tai.
-    Cac vector sieu nho (< SMALL_MOVE_THRESHOLD_FT) duoc tach thanh 2 Transaction rieng
-    (Nudge +0.05ft -> Commit -> tinh lai vector dich tuyet doi & gan Curve/Move -> Commit).
-    Tra ve (moved_ids, failed_count).
-    """
-    small_tasks = []
-    normal_tasks = []
-    for task in move_tasks:
-        eid, mv, it_ref = task
-        length = _vec_len(mv)
-        if length <= 1e-13:
-            continue
-        if length < SMALL_MOVE_THRESHOLD_FT:
-            nudge = _vec_unit_scaled(mv, TWO_STEP_NUDGE_FT)
-            small_tasks.append((eid, mv, nudge, it_ref))
-        else:
-            normal_tasks.append((eid, mv, it_ref))
-
-    moved_ids = []
-    failed_count = 0
-    nudged_ok = []
-
-    if small_tasks:
-        before_map = {}
-        for eid, mv, nudge, it_ref in small_tasks:
-            if it_ref is not None:
-                before_map[get_id_val(eid)] = _measure_item_dist_mm(doc, it_ref)
-
-        t1 = _start_tx(doc, u"Check Model - Bước đệm dịch chuyển nhỏ")
-        try:
-            for eid, mv, nudge, it_ref in small_tasks:
-                try:
-                    _move_or_set_curve(doc, eid, nudge)
-                    nudged_ok.append((eid, mv, nudge, it_ref))
-                except Exception:
-                    failed_count += 1
-            t1.Commit()
-        except Exception:
-            if t1.HasStarted():
-                t1.RollBack()
-            raise
-
-        after_t1_map = {}
-        for eid, mv, nudge, it_ref in nudged_ok:
-            if it_ref is not None:
-                after_t1_map[get_id_val(eid)] = _measure_item_dist_mm(doc, it_ref)
-
-    if nudged_ok or normal_tasks:
-        t2 = _start_tx(doc, u"Check Model - Dịch chuyển về vị trí chuẩn")
-        try:
-            for eid, mv, nudge, it_ref in nudged_ok:
-                try:
-                    # Tinh lai vector dich chinh xac tu vi tri thuc te sau t1 ve dung target_abs_mm
-                    final_mv = mv - nudge
-                    if it_ref is not None and it_ref.PrimaryGrid is not None and it_ref.AxisInfo is not None:
-                        cur_mm = _measure_item_dist_mm(doc, it_ref)
-                        if cur_mm is not None:
-                            sign = 1.0 if cur_mm >= 0.0 else -1.0
-                            tgt_abs = it_ref._target_abs_mm
-                            signed_delta_mm = (sign * tgt_abs) - cur_mm
-                            final_mv = _compute_move_vec_from_axis_info(it_ref.AxisInfo, signed_delta_mm)
-                    _move_or_set_curve(doc, eid, final_mv)
-                    moved_ids.append(eid)
-                except Exception:
-                    failed_count += 1
-            for eid, mv, it_ref in normal_tasks:
-                try:
-                    ElementTransformUtils.MoveElement(doc, eid, mv)
-                    moved_ids.append(eid)
-                except Exception:
-                    failed_count += 1
-            t2.Commit()
-        except Exception:
-            if t2.HasStarted():
-                t2.RollBack()
-            raise
-
-        # Kiem tra chuan doan sau t2 cho cac phan tu small_tasks
-        if diag_notes is not None and nudged_ok:
-            for eid, mv, nudge, it_ref in nudged_ok:
-                if it_ref is None:
-                    continue
-                after_t2 = _measure_item_dist_mm(doc, it_ref)
-                if after_t2 is not None and abs(abs(after_t2) - it_ref._target_abs_mm) > 1e-9:
-                    iv = get_id_val(eid)
-                    b_val = before_map.get(iv)
-                    t1_val = after_t1_map.get(iv)
-                    diag_notes.append(
-                        u"ID {0}: trước={1}, sau bước 1={2}, sau bước 2={3} (đích={4})".format(
-                            iv,
-                            format_mm(abs(b_val)) if b_val is not None else u"?",
-                            format_mm(abs(t1_val)) if t1_val is not None else u"?",
-                            format_mm(abs(after_t2)),
-                            format_mm(it_ref._target_abs_mm),
-                        )
-                    )
-
-    return moved_ids, failed_count
-
-
 def apply_fixes(doc, items, step_mm, max_tol_mm, straighten, check_hosted, override_color_rgb=None):
-    """Thuc thi lam tron trong 1 TransactionGroup (gop thanh 1 buoc Undo) voi Two-step Transaction
-    cho sai so sieu nho va Override mau cho cac doi tuong da thay doi.
-    Tra ve (fixed_count, failed_count, fixed_ids, diag_notes).
-    """
+    """Thuc thi lam tron (ton trong so chinh tay neu co) va Override mau doi tuong da thay doi."""
     selected = [it for it in items if it.IsSelected and it.CanFix]
     if not selected:
-        return 0, 0, [], []
+        return 0, 0, []
 
     groups = collect_grid_groups(doc)
     indep_groups = _pick_two_independent_groups(groups)
@@ -1829,84 +1581,62 @@ def apply_fixes(doc, items, step_mm, max_tol_mm, straighten, check_hosted, overr
     pass3 = [it for it in selected if it.PassOrder == 3]
 
     fixed_ids = []
-    fixed_seen = set()
     failed_count = 0
-    diag_notes = []
 
-    def _add_fixed(eid):
-        iv = get_id_val(eid)
-        if iv not in fixed_seen:
-            fixed_seen.add(iv)
-            fixed_ids.append(eid)
-
-    tg = TransactionGroup(doc, u"Check Model - Làm tròn khoảng cách theo Grid")
-    tg.Start()
+    t = Transaction(doc, u"Check Model - Làm tròn khoảng cách theo Grid")
+    opts = t.GetFailureHandlingOptions()
+    opts.SetFailuresPreprocessor(WarningSwallower())
+    t.SetFailureHandlingOptions(opts)
+    t.Start()
 
     try:
-        # ---- Pass 1: Wall (Core Centerline), Column (Tam cot), Structural Framing ----
-        p1_rot = [it for it in pass1 if it.RotAxisPt is not None and abs(it.RotAngle) > 1e-11]
-        p1_no_rot = [it for it in pass1 if not (it.RotAxisPt is not None and abs(it.RotAngle) > 1e-11)]
-        p1_move_tasks = []
-
-        if p1_rot:
-            t_rot = _start_tx(doc, u"Check Model - Nắn thẳng góc")
+        # Pass 1: Wall (Core Centerline), Column (Tam cot), Structural Framing
+        for it in pass1:
             try:
-                for it in p1_rot:
-                    try:
-                        el = doc.GetElement(it.ElementId)
-                        if el is None or el.Pinned:
-                            failed_count += 1
-                            continue
-                        axis = Line.CreateBound(it.RotAxisPt, XYZ(it.RotAxisPt.X, it.RotAxisPt.Y, it.RotAxisPt.Z + 10.0))
-                        ElementTransformUtils.RotateElement(doc, el.Id, axis, it.RotAngle)
-                        _add_fixed(el.Id)
-                    except Exception:
-                        failed_count += 1
-                t_rot.Commit()
-            except Exception:
-                if t_rot.HasStarted():
-                    t_rot.RollBack()
-                raise
-
-            for it in p1_rot:
-                el = doc.GetElement(it.ElementId)
-                if el is None or el.Pinned:
-                    continue
-                if it.IsUserEdited:
-                    mv = _recompute_custom_move_for_current_pos(doc, el, it)
-                    p1_move_tasks.append((el.Id, mv, it))
-                else:
-                    loc = el.Location
-                    if isinstance(loc, LocationCurve):
-                        re_it = _analyze_location_curve(doc, el, loc, groups, step_mm, max_tol_mm, False)
-                        if re_it is not None:
-                            p1_move_tasks.append((el.Id, re_it.MoveVec, re_it))
-
-        for it in p1_no_rot:
-            el = doc.GetElement(it.ElementId)
-            if el is None or el.Pinned:
-                failed_count += 1
-                continue
-            p1_move_tasks.append((el.Id, it.MoveVec, it))
-
-        if p1_move_tasks:
-            m_ids, f_cnt = _run_move_batch(doc, p1_move_tasks, diag_notes=diag_notes)
-            failed_count += f_cnt
-            for eid in m_ids:
-                _add_fixed(eid)
-
-        # ---- Pass 2: Door/Window theo mep W cua + cac doi tuong doc lap ----
-        if pass2:
-            p2_rot_tasks = []
-            p2_move_tasks = []
-            for it in pass2:
                 el = doc.GetElement(it.ElementId)
                 if el is None or el.Pinned:
                     failed_count += 1
                     continue
+                moved = False
+                if it.RotAxisPt is not None and abs(it.RotAngle) > 1e-11:
+                    axis = Line.CreateBound(it.RotAxisPt, XYZ(it.RotAxisPt.X, it.RotAxisPt.Y, it.RotAxisPt.Z + 10.0))
+                    ElementTransformUtils.RotateElement(doc, el.Id, axis, it.RotAngle)
+                    doc.Regenerate()
+                    moved = True
+                    if it.IsUserEdited:
+                        mv = _recompute_custom_move_for_current_pos(doc, el, it)
+                        if mv.GetLength() > 1e-12:
+                            ElementTransformUtils.MoveElement(doc, el.Id, mv)
+                    else:
+                        loc = el.Location
+                        if isinstance(loc, LocationCurve):
+                            re_it = _analyze_location_curve(doc, el, loc, groups, step_mm, max_tol_mm, False)
+                            if re_it is not None and re_it.MoveVec.GetLength() > 1e-12:
+                                ElementTransformUtils.MoveElement(doc, el.Id, re_it.MoveVec)
+                elif it.MoveVec.GetLength() > 1e-12:
+                    ElementTransformUtils.MoveElement(doc, el.Id, it.MoveVec)
+                    moved = True
+                if moved:
+                    fixed_ids.append(el.Id)
+            except Exception:
+                failed_count += 1
+
+        if pass1 and (pass2 or pass3):
+            doc.Regenerate()
+
+        # Pass 2: Doc lai vi tri moi (Door/Window theo mep W cua sau khi Wall di chuyen + doi tuong doc lap)
+        for it in pass2:
+            try:
+                el = doc.GetElement(it.ElementId)
+                if el is None or el.Pinned:
+                    failed_count += 1
+                    continue
+                moved = False
                 if it.IsUserEdited:
                     mv = _recompute_custom_move_for_current_pos(doc, el, it)
-                    p2_move_tasks.append((el.Id, mv, it))
+                    if mv.GetLength() > 1e-12:
+                        ElementTransformUtils.MoveElement(doc, el.Id, mv)
+                        moved = True
                 else:
                     re_it = _analyze_single_element(
                         doc, el, groups, indep_groups, step_mm, max_tol_mm,
@@ -1914,68 +1644,45 @@ def apply_fixes(doc, items, step_mm, max_tol_mm, straighten, check_hosted, overr
                     )
                     if re_it is not None:
                         if re_it.RotAxisPt is not None and abs(re_it.RotAngle) > 1e-11:
-                            p2_rot_tasks.append((el.Id, re_it.RotAxisPt, re_it.RotAngle))
-                        p2_move_tasks.append((el.Id, re_it.MoveVec, re_it))
+                            axis = Line.CreateBound(re_it.RotAxisPt, XYZ(re_it.RotAxisPt.X, re_it.RotAxisPt.Y, re_it.RotAxisPt.Z + 10.0))
+                            ElementTransformUtils.RotateElement(doc, el.Id, axis, re_it.RotAngle)
+                            doc.Regenerate()
+                            moved = True
+                        if re_it.MoveVec.GetLength() > 1e-12:
+                            ElementTransformUtils.MoveElement(doc, el.Id, re_it.MoveVec)
+                            moved = True
+                if moved:
+                    fixed_ids.append(el.Id)
+            except Exception:
+                failed_count += 1
 
-            if p2_rot_tasks:
-                t_rot2 = _start_tx(doc, u"Check Model - Nắn thẳng góc Pass 2")
-                try:
-                    for eid, rpt, rang in p2_rot_tasks:
-                        try:
-                            axis = Line.CreateBound(rpt, XYZ(rpt.X, rpt.Y, rpt.Z + 10.0))
-                            ElementTransformUtils.RotateElement(doc, eid, axis, rang)
-                            _add_fixed(eid)
-                        except Exception:
-                            failed_count += 1
-                    t_rot2.Commit()
-                except Exception:
-                    if t_rot2.HasStarted():
-                        t_rot2.RollBack()
-                    raise
-
-            if p2_move_tasks:
-                m_ids, f_cnt = _run_move_batch(doc, p2_move_tasks, diag_notes=diag_notes)
-                failed_count += f_cnt
-                for eid in m_ids:
-                    _add_fixed(eid)
-
-        # ---- Pass 3: Sketch/Khac ----
-        if pass3:
-            p3_move_tasks = []
-            for it in pass3:
+        # Pass 3: Sketch/Khac
+        for it in pass3:
+            try:
                 el = doc.GetElement(it.ElementId)
                 if el is None or el.Pinned:
                     failed_count += 1
                     continue
-                p3_move_tasks.append((el.Id, it.MoveVec, it))
-            if p3_move_tasks:
-                m_ids, f_cnt = _run_move_batch(doc, p3_move_tasks, diag_notes=diag_notes)
-                failed_count += f_cnt
-                for eid in m_ids:
-                    _add_fixed(eid)
+                if it.MoveVec.GetLength() > 1e-12:
+                    ElementTransformUtils.MoveElement(doc, el.Id, it.MoveVec)
+                    fixed_ids.append(el.Id)
+            except Exception:
+                failed_count += 1
 
-        # ---- Override mau tren ActiveView ----
         if override_color_rgb is not None and fixed_ids:
             view = doc.ActiveView
             if view is not None:
-                t_col = _start_tx(doc, u"Check Model - Override màu")
-                try:
-                    ogs = _build_override_settings(doc, override_color_rgb)
-                    for eid in fixed_ids:
-                        try:
-                            view.SetElementOverrides(eid, ogs)
-                        except Exception:
-                            pass
-                    t_col.Commit()
-                except Exception:
-                    if t_col.HasStarted():
-                        t_col.RollBack()
-                    raise
+                ogs = _build_override_settings(doc, override_color_rgb)
+                for eid in fixed_ids:
+                    try:
+                        view.SetElementOverrides(eid, ogs)
+                    except Exception:
+                        pass
 
-        tg.Assimilate()
+        t.Commit()
     except Exception:
-        if tg.HasStarted():
-            tg.RollBack()
+        if t.HasStarted():
+            t.RollBack()
         raise
 
-    return len(fixed_ids), failed_count, fixed_ids, diag_notes
+    return len(fixed_ids), failed_count, fixed_ids

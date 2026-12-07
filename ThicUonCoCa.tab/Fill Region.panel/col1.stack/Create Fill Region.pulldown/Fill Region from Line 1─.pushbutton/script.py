@@ -16,9 +16,9 @@ from System.Drawing import Point, Size, Font, FontStyle
 from Autodesk.Revit.DB import (
     FilteredElementCollector, FilledRegionType, FilledRegion,
     DetailCurve, CurveLoop, Line, XYZ, Transaction, TransactionGroup,
-    ElementId, BuiltInCategory, BuiltInParameter, UnitUtils, Options, Solid,
+    ElementId, BuiltInParameter, UnitUtils, Options, Solid,
     GeometryInstance, ReferenceArray, DimensionType, DimensionStyleType,
-    GraphicsStyle, GraphicsStyleType, Sketch, Plane, SketchPlane
+    Plane, SketchPlane
 )
 from Autodesk.Revit.UI.Selection import ObjectType, ISelectionFilter
 from Autodesk.Revit.Exceptions import OperationCanceledException
@@ -35,7 +35,6 @@ doc = uidoc.Document
 view = doc.ActiveView
 
 PT_TOL = 1e-4
-DEFAULT_SKETCH_LINE_STYLE_NAME = u"0-1"
 
 DIM_MODE_FLAT = "auto_flat"
 DIM_MODE_ALL = "auto_all"
@@ -121,105 +120,6 @@ def feet_to_mm(feet_val):
     if HAS_UNIT_TYPE_ID:
         return UnitUtils.ConvertFromInternalUnits(feet_val, UnitTypeId.Millimeters)
     return UnitUtils.ConvertFromInternalUnits(feet_val, DisplayUnitType.DUT_MILLIMETERS)
-
-
-def get_line_style_id_by_name(document, style_name=DEFAULT_SKETCH_LINE_STYLE_NAME):
-    """Find GraphicsStyle ElementId for a Line Style under OST_Lines."""
-    if document is None or not style_name:
-        return None
-    target_norm = style_name.strip().lower()
-
-    try:
-        lines_cat = document.Settings.Categories.get_Item(BuiltInCategory.OST_Lines)
-        if lines_cat is not None and lines_cat.SubCategories is not None:
-            fallback_gs = None
-            for subcat in lines_cat.SubCategories:
-                try:
-                    sname = subcat.Name or u""
-                    if sname == style_name:
-                        gs = subcat.GetGraphicsStyle(GraphicsStyleType.Projection)
-                        if gs is not None:
-                            return gs.Id
-                    elif sname.strip().lower() == target_norm and fallback_gs is None:
-                        fallback_gs = subcat.GetGraphicsStyle(GraphicsStyleType.Projection)
-                except Exception:
-                    continue
-            if fallback_gs is not None:
-                return fallback_gs.Id
-    except Exception:
-        pass
-
-    try:
-        fallback_id = None
-        for gs in FilteredElementCollector(document).OfClass(GraphicsStyle):
-            try:
-                if gs.GraphicsStyleType != GraphicsStyleType.Projection:
-                    continue
-                gname = gs.Name or u""
-                if gname == style_name:
-                    if FilledRegion.IsValidLineStyleIdForFilledRegion(document, gs.Id):
-                        return gs.Id
-                elif gname.strip().lower() == target_norm and fallback_id is None:
-                    if FilledRegion.IsValidLineStyleIdForFilledRegion(document, gs.Id):
-                        fallback_id = gs.Id
-            except Exception:
-                continue
-        if fallback_id is not None:
-            return fallback_id
-    except Exception:
-        pass
-
-    return None
-
-
-def apply_default_sketch_line_style(document, filled_region, line_style_id=None):
-    """Set FilledRegion sketch boundary curves to Line Style '0-1'."""
-    if filled_region is None:
-        return
-    if line_style_id is None:
-        line_style_id = get_line_style_id_by_name(document, DEFAULT_SKETCH_LINE_STYLE_NAME)
-    if line_style_id is None or line_style_id == ElementId.InvalidElementId:
-        return
-
-    try:
-        if FilledRegion.IsValidLineStyleIdForFilledRegion(document, line_style_id):
-            filled_region.SetLineStyleId(line_style_id)
-            return
-    except Exception:
-        pass
-
-    try:
-        sketch_id = filled_region.GetSketchId()
-        if not sketch_id or sketch_id == ElementId.InvalidElementId:
-            return
-        sketch = document.GetElement(sketch_id)
-        if not isinstance(sketch, Sketch) or not hasattr(sketch, "GetAllElements"):
-            return
-        gs = document.GetElement(line_style_id)
-        for eid in sketch.GetAllElements():
-            elem = document.GetElement(eid)
-            if elem is None:
-                continue
-            changed = False
-            for bip in (
-                BuiltInParameter.BUILDING_CURVE_GSTYLE,
-                BuiltInParameter.FAMILY_ELEM_SUBCATEGORY,
-                BuiltInParameter.GRAPHIC_STYLE,
-            ):
-                p = elem.get_Parameter(bip)
-                if p and not p.IsReadOnly:
-                    try:
-                        if p.Set(line_style_id):
-                            changed = True
-                    except Exception:
-                        pass
-            if not changed and gs is not None and hasattr(elem, "LineStyle"):
-                try:
-                    elem.LineStyle = gs
-                except Exception:
-                    pass
-    except Exception:
-        pass
 
 
 def get_filled_region_types(document):
@@ -1398,7 +1298,6 @@ def create_multilayer_fill_regions(target_view, line_ids, layer_configs_feet,
     seen_del = set()
     chain_records = []
     want_dim = bool(enable_dim)
-    default_ls_id = get_line_style_id_by_name(doc, DEFAULT_SKETCH_LINE_STYLE_NAME)
 
     tg = TransactionGroup(doc, "Create Multi-Layer Fill Region")
     tg.Start()
@@ -1417,7 +1316,6 @@ def create_multilayer_fill_regions(target_view, line_ids, layer_configs_feet,
                     fr = None
                     try:
                         fr = FilledRegion.Create(doc, layer_type_id, target_view.Id, [band_loop])
-                        apply_default_sketch_line_style(doc, fr, default_ls_id)
                         created_count += 1
                     except Exception:
                         fr = None
@@ -1523,7 +1421,6 @@ def update_fill_regions_from_new_lines(target_view, line_ids, region_ids, layer_
 
     updated_count = 0
     want_dim = bool(enable_dim)
-    default_ls_id = get_line_style_id_by_name(doc, DEFAULT_SKETCH_LINE_STYLE_NAME)
 
     tg = TransactionGroup(doc, "Update Fill Regions from New Ref Lines")
     tg.Start()
@@ -1540,14 +1437,12 @@ def update_fill_regions_from_new_lines(target_view, line_ids, region_ids, layer_
                     if fr.GetTypeId() != new_type_id:
                         fr.ChangeTypeId(new_type_id)
                     fr.SetBoundaries([new_loop])
-                    apply_default_sketch_line_style(doc, fr, default_ls_id)
                     final_fr = fr
                     updated_count += 1
                 except Exception:
                     try:
                         owner_view_id = fr.OwnerViewId if fr.OwnerViewId != ElementId.InvalidElementId else target_view.Id
                         final_fr = FilledRegion.Create(doc, new_type_id, owner_view_id, [new_loop])
-                        apply_default_sketch_line_style(doc, final_fr, default_ls_id)
                         doc.Delete(fr.Id)
                         updated_count += 1
                     except Exception:
@@ -1563,7 +1458,6 @@ def update_fill_regions_from_new_lines(target_view, line_ids, region_ids, layer_
                 final_fr = None
                 try:
                     final_fr = FilledRegion.Create(doc, new_type_id, target_view.Id, [new_loop])
-                    apply_default_sketch_line_style(doc, final_fr, default_ls_id)
                     updated_count += 1
                 except Exception:
                     final_fr = None

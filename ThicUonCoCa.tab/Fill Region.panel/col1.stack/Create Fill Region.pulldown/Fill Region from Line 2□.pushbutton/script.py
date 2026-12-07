@@ -2,14 +2,12 @@
 from Autodesk.Revit.DB import (
     BuiltInCategory,
     BuiltInParameter,
-    Category,
     CurveLoop,
     DetailLine,
     ElementId,
     FilledRegion,
     FilledRegionType,
     FilteredElementCollector,
-    GraphicsStyle,
     GraphicsStyleType,
     Sketch,
     Transaction,
@@ -118,59 +116,19 @@ def build_closed_curve_loops(detail_lines):
 
 
 def get_invisible_lines_graphics_style():
-    """Lấy GraphicsStyle của '<Invisible lines>' (hỗ trợ mọi ngôn ngữ Revit như tiếng Anh / tiếng Nhật)."""
-    # 1. Lấy trực tiếp theo BuiltInCategory.OST_InvisibleLines (chuẩn đa ngôn ngữ)
-    try:
-        inv_cat = Category.GetCategory(doc, BuiltInCategory.OST_InvisibleLines)
-        if inv_cat is not None:
-            gs = inv_cat.GetGraphicsStyle(GraphicsStyleType.Projection)
-            if gs is not None:
-                return gs
-    except Exception:
-        pass
-
-    # 2. Fallback theo tên subcategory dưới OST_Lines
-    try:
-        lines_cat = doc.Settings.Categories.get_Item(BuiltInCategory.OST_Lines)
-        if lines_cat is not None and lines_cat.SubCategories is not None:
-            for name in (u"<Invisible lines>", u"<非表示線>"):
-                if lines_cat.SubCategories.Contains(name):
-                    subcat = lines_cat.SubCategories.get_Item(name)
-                    gs = subcat.GetGraphicsStyle(GraphicsStyleType.Projection)
-                    if gs is not None:
-                        return gs
-    except Exception:
-        pass
-
-    # 3. Fallback quét GraphicsStyle hợp lệ cho FilledRegion
-    try:
-        for gs in FilteredElementCollector(doc).OfClass(GraphicsStyle):
-            if gs.GraphicsStyleType != GraphicsStyleType.Projection:
-                continue
-            gname = (gs.Name or u"").strip().lower()
-            if gname in (u"<invisible lines>", u"<非表示線>"):
-                if FilledRegion.IsValidLineStyleIdForFilledRegion(doc, gs.Id):
-                    return gs
-    except Exception:
-        pass
-
+    """Lấy GraphicsStyle của subcategory '<Invisible lines>'."""
+    lines_cat = doc.Settings.Categories.get_Item(BuiltInCategory.OST_Lines)
+    if lines_cat and lines_cat.SubCategories.Contains("<Invisible lines>"):
+        subcat = lines_cat.SubCategories.get_Item("<Invisible lines>")
+        return subcat.GetGraphicsStyle(GraphicsStyleType.Projection)
     return None
 
 
 def set_sketch_curves_style(filled_region, invisible_gstyle):
-    """Đổi Line Style của các đường sketch trong FilledRegion sang '<Invisible lines>'."""
-    if filled_region is None or invisible_gstyle is None:
+    """Đổi Line Style / Subcategory của các phần tử bên trong Sketch của FilledRegion."""
+    if invisible_gstyle is None:
         return
 
-    # 1. Dùng phương thức chuẩn của Revit API cho FilledRegion (hoạt động ổn định trên Revit 2022-2025)
-    try:
-        if FilledRegion.IsValidLineStyleIdForFilledRegion(doc, invisible_gstyle.Id):
-            filled_region.SetLineStyleId(invisible_gstyle.Id)
-            return
-    except Exception:
-        pass
-
-    # 2. Fallback đổi trực tiếp trên phần tử Sketch
     try:
         sketch_id = filled_region.GetSketchId()
         if not sketch_id or sketch_id == ElementId.InvalidElementId:
@@ -191,9 +149,10 @@ def set_sketch_curves_style(filled_region, invisible_gstyle):
 
             changed = False
 
+            # 1. Thử đổi qua các BuiltInParameter thường gặp trên sketch curve
             for bip in (
-                BuiltInParameter.BUILDING_CURVE_GSTYLE,
                 BuiltInParameter.FAMILY_ELEM_SUBCATEGORY,
+                BuiltInParameter.BUILDING_CURVE_GSTYLE,
                 BuiltInParameter.GRAPHIC_STYLE,
             ):
                 param = elem.get_Parameter(bip)
@@ -204,6 +163,7 @@ def set_sketch_curves_style(filled_region, invisible_gstyle):
                     except Exception:
                         pass
 
+            # 2. Thử đổi qua thuộc tính LineStyle nếu có
             if not changed and hasattr(elem, "LineStyle"):
                 try:
                     elem.LineStyle = invisible_gstyle
@@ -211,6 +171,7 @@ def set_sketch_curves_style(filled_region, invisible_gstyle):
                 except Exception:
                     pass
 
+            # 3. Thử theo tên parameter nếu tham số không nằm trong danh sách BuiltInParameter trên
             if not changed:
                 for p in elem.Parameters:
                     if p.Definition and p.Definition.Name in ("Subcategory", "Line Style") and not p.IsReadOnly:
