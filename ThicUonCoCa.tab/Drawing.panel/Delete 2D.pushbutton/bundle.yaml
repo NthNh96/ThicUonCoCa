@@ -1,0 +1,7 @@
+title: "Delete\n2D"
+tooltip: >-
+  Quét chọn các View (Viewport) trên Sheet và tự động xóa toàn bộ đối tượng 2D trong các View đó
+  (Detail Line, Filled/Masking Region, Detail Item, Dimension, Spot Dimension, Tag, Text Note,
+  Generic Annotation, Detail Group, Revision Cloud...).
+  Giữ nguyên đối tượng 3D, Grid, Level, Reference Plane, Crop Region và ký hiệu mặt cắt/mặt đứng.
+context: doc-project

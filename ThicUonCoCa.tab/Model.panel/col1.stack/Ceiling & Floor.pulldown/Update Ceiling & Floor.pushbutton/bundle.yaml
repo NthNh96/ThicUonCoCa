@@ -1,0 +1,6 @@
+title: "Update Ceiling & Floor"
+tooltip: >-
+  Đồng bộ nhanh 1 chạm: cập nhật lại biên dạng Trần / Sàn hiện có theo tường hoặc Room
+  mới thay đổi bằng SketchEditScope (giữ nguyên ElementId, Tag độ cao, Dim chiều cao trần
+  ở mọi bản vẽ, giữ nguyên Type & Cao độ hiện tại; bỏ qua EV, EPS, PS, AL, 階段室).
+context: doc-project

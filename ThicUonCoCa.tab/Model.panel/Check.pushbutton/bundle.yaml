@@ -1,0 +1,7 @@
+title: "Check"
+tooltip: >-
+  Kiểm tra toàn bộ đối tượng Model và tự động làm tròn khoảng cách đến Grid chuẩn
+  (Tường: Core Centerline, Cửa: mép W cửa, Cột: tâm cột).
+  Hỗ trợ cửa sổ Modeless thao tác View song song, Zoom tổng thể nhiều đối tượng
+  và tự động Override màu các đối tượng đã được chỉnh sửa.
+context: doc-project

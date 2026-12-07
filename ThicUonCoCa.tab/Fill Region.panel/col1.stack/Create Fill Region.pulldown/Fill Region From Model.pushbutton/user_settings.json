@@ -1,0 +1,18 @@
+{
+  "filled_region_type": "ALC壁", 
+  "box_rule": "enclosing", 
+  "include_host": true, 
+  "selection_mode": "pick_box", 
+  "boolean_union": true, 
+  "clip_to_view_range": true, 
+  "categories_plan": null, 
+  "categories_section": [
+    "floors", 
+    "str_cols", 
+    "foundations", 
+    "arch_cols", 
+    "walls", 
+    "framing"
+  ], 
+  "include_link": true
+}

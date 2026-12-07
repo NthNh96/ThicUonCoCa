@@ -1,0 +1,12 @@
+{
+  "include_separators": false, 
+  "do_floor": false, 
+  "excluded_keywords_text": "EV, EPS, PS, AL, 階段室", 
+  "include_columns": false, 
+  "mode": "visible_walls", 
+  "default_floor_type_name": "*一般130", 
+  "in_place_update": true, 
+  "default_ceiling_offset_mm": 2400.0, 
+  "default_floor_offset_mm": 0.0, 
+  "do_ceiling": true
+}

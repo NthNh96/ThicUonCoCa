@@ -1,6 +1,0 @@
-title: "Auto Dim\nTường"
-tooltip: >-
-  Tự động tạo đường kích thước (Dimension) cho Tường trên mặt bằng Revit 2024.
-  Hỗ trợ: Dim chiều dài tổng, Dim chuỗi tường giao cắt, và Dim bề dày tường.
-author: "Nam lele"
-context: doc-project

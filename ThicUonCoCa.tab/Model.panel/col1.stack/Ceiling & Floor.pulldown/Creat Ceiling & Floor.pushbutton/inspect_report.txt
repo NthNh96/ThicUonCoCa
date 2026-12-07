@@ -1,0 +1,126 @@
+=== BÁO CÁO PHÂN TÍCH TRẦN VẼ SẴN ===
+View: 作業_1FL_天井 | ViewType: CeilingPlan | Level: 1FL
+Từ khóa loại trừ: EV, EPS, PS, AL, 階段室
+Tổng Room trên Level: 21 (Hợp lệ: 15 | Loại trừ: 6)
+  - Room bị loại trừ:
+    * 114 - 階段室 [khớp từ khóa '階段室']
+    * 116 - EV [khớp từ khóa 'EV']
+    * 117 - AL [khớp từ khóa 'AL']
+    * 119 - EPS [khớp từ khóa 'EPS']
+    * 120 - PS [khớp từ khóa 'PS']
+    * 221 - PS [khớp từ khóa 'PS']
+Đối tượng trong View: Tường hiển thị 106/106 | Cột hiển thị: 19 | Room Separator: 3
+Số Ceiling vẽ sẵn trên Level '1FL': 15
+
+--- CHI TIẾT TỪNG TRẦN VẼ SẴN ---
+
+[Ceiling ID 57562275] Type='GB-D(t9.5)' | H=2700mm | Area=18.13m2 | Verts=8 | Holes=0
+  Phòng bên trong (1): 101 - 風防室
+  - Mode visible_walls : sai lệch biên max=   0.0mm | chênh S=-0.00m2 | chênh lỗ=+0 | nguồn=visible_walls
+  - Mode room_finish   : sai lệch biên max= 327.5mm | chênh S=-0.86m2 | chênh lỗ=+0 | nguồn=room_finish
+  - Mode room_core     : sai lệch biên max= 328.7mm | chênh S=-1.22m2 | chênh lỗ=+0 | nguồn=room_core
+  - Mode room_center   : sai lệch biên max= 381.2mm | chênh S=-1.77m2 | chênh lỗ=+0 | nguồn=room_center
+
+[Ceiling ID 57562286] Type='GB-D(t9.5)' | H=2700mm | Area=6.27m2 | Verts=6 | Holes=0
+  Phòng bên trong (1): 106 - E
+  - Mode visible_walls : sai lệch biên max=   0.0mm | chênh S=+0.00m2 | chênh lỗ=+0 | nguồn=visible_walls
+  - Mode room_finish   : sai lệch biên max= 580.9mm | chênh S=-0.98m2 | chênh lỗ=+0 | nguồn=room_finish
+  - Mode room_core     : sai lệch biên max= 580.9mm | chênh S=-1.05m2 | chênh lỗ=+0 | nguồn=room_core
+  - Mode room_center   : sai lệch biên max= 642.8mm | chênh S=-1.54m2 | chênh lỗ=+0 | nguồn=room_center
+
+[Ceiling ID 57562295] Type='GB-D(t9.5)' | H=2700mm | Area=31.37m2 | Verts=12 | Holes=0
+  Phòng bên trong (1): 107 - a
+  - Mode visible_walls : sai lệch biên max=   0.0mm | chênh S=+0.00m2 | chênh lỗ=+0 | nguồn=visible_walls
+  - Mode room_finish   : sai lệch biên max= 580.9mm | chênh S=-2.51m2 | chênh lỗ=+0 | nguồn=room_finish
+  - Mode room_core     : sai lệch biên max= 580.9mm | chênh S=-2.83m2 | chênh lỗ=+0 | nguồn=room_core
+  - Mode room_center   : sai lệch biên max= 642.8mm | chênh S=-3.87m2 | chênh lỗ=+0 | nguồn=room_center
+
+[Ceiling ID 57562310] Type='GB-D(t9.5)' | H=2700mm | Area=13.19m2 | Verts=12 | Holes=0
+  Phòng bên trong (1): 108 - F
+  - Mode visible_walls : sai lệch biên max=   0.0mm | chênh S=-0.00m2 | chênh lỗ=+0 | nguồn=visible_walls
+  - Mode room_finish   : sai lệch biên max= 580.9mm | chênh S=-1.52m2 | chênh lỗ=+0 | nguồn=room_finish
+  - Mode room_core     : sai lệch biên max= 580.9mm | chênh S=-1.67m2 | chênh lỗ=+0 | nguồn=room_core
+  - Mode room_center   : sai lệch biên max= 642.8mm | chênh S=-2.38m2 | chênh lỗ=+0 | nguồn=room_center
+
+[Ceiling ID 57562321] Type='GB-D(t9.5)' | H=2700mm | Area=6.00m2 | Verts=6 | Holes=0
+  Phòng bên trong (1): 109 - b
+  - Mode visible_walls : sai lệch biên max=   0.0mm | chênh S=-0.00m2 | chênh lỗ=+0 | nguồn=visible_walls
+  - Mode room_finish   : sai lệch biên max= 580.9mm | chênh S=-0.98m2 | chênh lỗ=+0 | nguồn=room_finish
+  - Mode room_core     : sai lệch biên max= 580.9mm | chênh S=-1.10m2 | chênh lỗ=+0 | nguồn=room_core
+  - Mode room_center   : sai lệch biên max= 642.8mm | chênh S=-1.60m2 | chênh lỗ=+0 | nguồn=room_center
+
+[Ceiling ID 57562330] Type='GB-D(t9.5)' | H=2700mm | Area=6.51m2 | Verts=6 | Holes=0
+  Phòng bên trong (1): 110 - c
+  - Mode visible_walls : sai lệch biên max=   0.0mm | chênh S=-0.00m2 | chênh lỗ=+0 | nguồn=visible_walls
+  - Mode room_finish   : sai lệch biên max= 614.2mm | chênh S=-0.33m2 | chênh lỗ=+0 | nguồn=room_finish
+  - Mode room_core     : sai lệch biên max= 614.2mm | chênh S=-0.52m2 | chênh lỗ=+0 | nguồn=room_core
+  - Mode room_center   : sai lệch biên max= 614.2mm | chênh S=-0.91m2 | chênh lỗ=+0 | nguồn=room_center
+
+[Ceiling ID 57562339] Type='GB-D(t9.5)' | H=2700mm | Area=3.52m2 | Verts=4 | Holes=0
+  Phòng bên trong (1): 111 - d
+  - Mode visible_walls : sai lệch biên max=   0.0mm | chênh S=+0.00m2 | chênh lỗ=+0 | nguồn=visible_walls
+  - Mode room_finish   : sai lệch biên max= 153.7mm | chênh S=-0.28m2 | chênh lỗ=+0 | nguồn=room_finish
+  - Mode room_core     : sai lệch biên max= 153.7mm | chênh S=-0.39m2 | chênh lỗ=+0 | nguồn=room_core
+  - Mode room_center   : sai lệch biên max= 201.6mm | chênh S=-0.66m2 | chênh lỗ=+0 | nguồn=room_center
+
+[Ceiling ID 57562346] Type='GB-D(t9.5)' | H=2700mm | Area=22.44m2 | Verts=12 | Holes=0
+  Phòng bên trong (1): 121 - 居室2
+  - Mode visible_walls : sai lệch biên max=   0.0mm | chênh S=+0.00m2 | chênh lỗ=+0 | nguồn=visible_walls
+  - Mode room_finish   : sai lệch biên max= 820.0mm | chênh S=-2.38m2 | chênh lỗ=+0 | nguồn=room_finish
+  - Mode room_core     : sai lệch biên max= 845.0mm | chênh S=-2.81m2 | chênh lỗ=+0 | nguồn=room_core
+  - Mode room_center   : sai lệch biên max= 882.5mm | chênh S=-3.73m2 | chênh lỗ=+0 | nguồn=room_center
+
+[Ceiling ID 57562357] Type='GB-D(t9.5)' | H=2700mm | Area=22.46m2 | Verts=8 | Holes=0
+  Phòng bên trong (1): 122 - 居室1
+  - Mode visible_walls : sai lệch biên max=   0.0mm | chênh S=+0.00m2 | chênh lỗ=+0 | nguồn=visible_walls
+  - Mode room_finish   : sai lệch biên max= 562.5mm | chênh S=-0.81m2 | chênh lỗ=+0 | nguồn=room_finish
+  - Mode room_core     : sai lệch biên max= 563.1mm | chênh S=-1.22m2 | chênh lỗ=+0 | nguồn=room_core
+  - Mode room_center   : sai lệch biên max= 615.7mm | chênh S=-2.12m2 | chênh lỗ=+0 | nguồn=room_center
+
+[Ceiling ID 57562368] Type='GB-D(t9.5)' | H=2700mm | Area=5.72m2 | Verts=4 | Holes=0
+  Phòng bên trong (1): 123 - 居室WC
+  - Mode visible_walls : sai lệch biên max=   0.0mm | chênh S=+0.00m2 | chênh lỗ=+0 | nguồn=visible_walls
+  - Mode room_finish   : sai lệch biên max= 812.5mm | chênh S=-1.46m2 | chênh lỗ=+0 | nguồn=room_finish
+  - Mode room_core     : sai lệch biên max= 812.9mm | chênh S=-1.65m2 | chênh lỗ=+0 | nguồn=room_core
+  - Mode room_center   : sai lệch biên max= 853.5mm | chênh S=-2.08m2 | chênh lỗ=+0 | nguồn=room_center
+
+[Ceiling ID 57562375] Type='GB-D(t9.5)' | H=2700mm | Area=4.06m2 | Verts=8 | Holes=0
+  Phòng bên trong (1): 124 - 居室WC
+  - Mode visible_walls : sai lệch biên max=   0.0mm | chênh S=-0.00m2 | chênh lỗ=+0 | nguồn=visible_walls
+  - Mode room_finish   : sai lệch biên max= 862.5mm | chênh S=-3.11m2 | chênh lỗ=+0 | nguồn=room_finish
+  - Mode room_core     : sai lệch biên max= 887.9mm | chênh S=-3.31m2 | chênh lỗ=+0 | nguồn=room_core
+  - Mode room_center   : sai lệch biên max= 927.1mm | chênh S=-3.74m2 | chênh lỗ=+0 | nguồn=room_center
+
+[Ceiling ID 57562384] Type='GB-D(t9.5)' | H=2700mm | Area=3.27m2 | Verts=4 | Holes=0
+  Phòng bên trong (1): 219 - G
+  - Mode visible_walls : sai lệch biên max=   0.0mm | chênh S=+0.00m2 | chênh lỗ=+0 | nguồn=visible_walls
+  - Mode room_finish   : sai lệch biên max=   0.0mm | chênh S=-0.00m2 | chênh lỗ=+0 | nguồn=room_finish
+  - Mode room_core     : sai lệch biên max=  17.7mm | chênh S=-0.09m2 | chênh lỗ=+0 | nguồn=room_core
+  - Mode room_center   : sai lệch biên max=  65.8mm | chênh S=-0.34m2 | chênh lỗ=+0 | nguồn=room_center
+
+[Ceiling ID 57562391] Type='GB-D(t9.5)' | H=2700mm | Area=3.83m2 | Verts=6 | Holes=0
+  Phòng bên trong (1): 220 - I
+  - Mode visible_walls : sai lệch biên max=   0.0mm | chênh S=+0.00m2 | chênh lỗ=+0 | nguồn=visible_walls
+  - Mode room_finish   : sai lệch biên max= 562.5mm | chênh S=-0.58m2 | chênh lỗ=+0 | nguồn=room_finish
+  - Mode room_core     : sai lệch biên max= 562.8mm | chênh S=-0.69m2 | chênh lỗ=+0 | nguồn=room_core
+  - Mode room_center   : sai lệch biên max= 614.4mm | chênh S=-1.00m2 | chênh lỗ=+0 | nguồn=room_center
+
+[Ceiling ID 57562400] Type='GB-D(t9.5)' | H=2700mm | Area=12.17m2 | Verts=10 | Holes=0
+  Phòng bên trong (1): 222 - H
+  - Mode visible_walls : sai lệch biên max=   0.0mm | chênh S=-0.00m2 | chênh lỗ=+0 | nguồn=visible_walls
+  - Mode room_finish   : sai lệch biên max= 573.6mm | chênh S=-0.91m2 | chênh lỗ=+0 | nguồn=room_finish
+  - Mode room_core     : sai lệch biên max= 573.6mm | chênh S=-1.21m2 | chênh lỗ=+0 | nguồn=room_core
+  - Mode room_center   : sai lệch biên max= 635.6mm | chênh S=-1.77m2 | chênh lỗ=+0 | nguồn=room_center
+
+[Ceiling ID 57562413] Type='GB-D(t9.5)' | H=2500mm | Area=36.84m2 | Verts=10 | Holes=0
+  Phòng bên trong (1): 223 - HANH LANG
+  - Mode visible_walls : sai lệch biên max=   0.0mm | chênh S=+0.00m2 | chênh lỗ=+0 | nguồn=visible_walls
+  - Mode room_finish   : sai lệch biên max= 145.0mm | chênh S=-0.58m2 | chênh lỗ=+0 | nguồn=room_finish
+  - Mode room_core     : sai lệch biên max= 147.1mm | chênh S=-1.51m2 | chênh lỗ=+0 | nguồn=room_core
+  - Mode room_center   : sai lệch biên max= 204.8mm | chênh S=-2.93m2 | chênh lỗ=+0 | nguồn=room_center
+
+--- TỔNG KẾT ĐỘ KHỚP CÁC CHẾ ĐỘ ---
+  * visible_walls : khớp <=5mm: 15/15 trần | lệch TB=0.0mm | lệch Max=0.0mm
+  * room_finish   : khớp <=5mm: 1/15 trần | lệch TB=517.2mm | lệch Max=862.5mm
+  * room_core     : khớp <=5mm: 0/15 trần | lệch TB=522.0mm | lệch Max=887.9mm
+  * room_center   : khớp <=5mm: 0/15 trần | lệch TB=571.2mm | lệch Max=927.1mm

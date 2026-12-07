@@ -1,0 +1,7 @@
+title: "Creat Ceiling & Floor"
+tooltip: >-
+  Tự động tạo và cập nhật Trần / Sàn theo từng Room trên Revit 2024 (pyRevit 7.0).
+  Hỗ trợ cập nhật trực tiếp Sketch (SketchEditScope) giữ nguyên ElementId, không làm mất
+  Tag độ cao và Dim chiều cao trần ở các bản vẽ khác; tự động bỏ qua các phòng chứa
+  EV, EPS, PS, AL, 階段室 và có chế độ phân tích so khớp trần vẽ sẵn.
+context: doc-project

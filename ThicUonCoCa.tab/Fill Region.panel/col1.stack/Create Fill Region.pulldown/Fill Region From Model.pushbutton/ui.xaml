@@ -1,0 +1,187 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Tạo 1 Filled Region (Host + Link)"
+        Width="540"
+        SizeToContent="Height"
+        ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen"
+        Background="#F7F8FA"
+        FontFamily="Segoe UI"
+        FontSize="12">
+    <Window.Resources>
+        <Style TargetType="GroupBox">
+            <Setter Property="Margin" Value="0,0,0,8"/>
+            <Setter Property="Padding" Value="10,7,10,7"/>
+            <Setter Property="BorderBrush" Value="#D0D7DE"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Background" Value="White"/>
+        </Style>
+        <Style TargetType="RadioButton">
+            <Setter Property="Margin" Value="0,3,0,3"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style TargetType="CheckBox">
+            <Setter Property="Margin" Value="0,3,8,3"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="MiniPresetButton" TargetType="Button">
+            <Setter Property="Padding" Value="8,2"/>
+            <Setter Property="Margin" Value="0,0,5,0"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Background" Value="#F3F4F6"/>
+            <Setter Property="BorderBrush" Value="#D1D5DB"/>
+            <Setter Property="Foreground" Value="#1F2937"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+    </Window.Resources>
+
+    <StackPanel Margin="14">
+        <!-- Header -->
+        <TextBlock Text="TẠO 1 FILLED REGION TỪ ĐỐI TƯỢNG (HOST + LINK)"
+                   FontSize="14.5"
+                   FontWeight="Bold"
+                   Foreground="#1F2937"
+                   Margin="0,0,0,2"/>
+        <TextBlock x:Name="txt_status"
+                   Text="View hiện hành • Revit 2024 • pyRevit"
+                   FontSize="11.5"
+                   Foreground="#6B7280"
+                   Margin="0,0,0,10"/>
+
+        <!-- 1. Selection Mode -->
+        <GroupBox Header="1. Cách chọn đối tượng">
+            <StackPanel>
+                <RadioButton x:Name="rb_mode_box"
+                             GroupName="SelMode"
+                             Content="Quét khung chọn — áp dụng đồng thời Model Host &amp; Model Link (Khuyên dùng)"
+                             FontWeight="SemiBold"
+                             IsChecked="True"/>
+                <Border x:Name="pnl_box_options"
+                        Margin="20,2,0,4"
+                        Padding="8,5"
+                        Background="#F8FAFC"
+                        BorderBrush="#E2E8F0"
+                        BorderThickness="1"
+                        CornerRadius="4">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton x:Name="rb_box_crossing"
+                                         GroupName="BoxRule"
+                                         Content="Chạm khung là chọn (Crossing)"
+                                         Margin="0,1,16,1"
+                                         IsChecked="True"/>
+                            <RadioButton x:Name="rb_box_enclosing"
+                                         GroupName="BoxRule"
+                                         Content="Nằm gọn trong khung (Enclosing)"
+                                         Margin="0,1,0,1"/>
+                        </StackPanel>
+                        <TextBlock Text="Quét liên tiếp để chọn cộng dồn • Giữ Shift + quét để bớt • Nhấn ESC để kết thúc &amp; tạo Fill"
+                                   FontSize="11"
+                                   Foreground="#64748B"
+                                   Margin="0,4,0,0"/>
+                    </StackPanel>
+                </Border>
+
+                <RadioButton x:Name="rb_mode_host"
+                             GroupName="SelMode"
+                             Content="Chọn trực tiếp đối tượng Model Host (PickObjects - Element)"/>
+                <RadioButton x:Name="rb_mode_link"
+                             GroupName="SelMode"
+                             Content="Click chọn từng đối tượng trong Model Link (PickObjects - LinkedElement)"/>
+                <RadioButton x:Name="rb_mode_preselected"
+                             GroupName="SelMode"
+                             Content="Dùng các đối tượng đang chọn sẵn"
+                             Visibility="Collapsed"/>
+            </StackPanel>
+        </GroupBox>
+
+        <!-- 2. Source & Filled Region Type -->
+        <GroupBox Header="2. Nguồn Model &amp; Loại Filled Region">
+            <StackPanel>
+                <StackPanel x:Name="pnl_sources" Orientation="Horizontal" Margin="0,0,0,6">
+                    <CheckBox x:Name="chk_include_host"
+                              Content="Model Host (Hiện hành)"
+                              IsChecked="True"
+                              Margin="0,2,18,2"/>
+                    <CheckBox x:Name="chk_include_link"
+                              Content="Model Link"
+                              IsChecked="True"
+                              Margin="0,2,0,2"/>
+                </StackPanel>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="150"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0"
+                               Text="Loại Filled Region Type:"
+                               VerticalAlignment="Center"/>
+                    <ComboBox x:Name="cb_fr_type"
+                              Grid.Column="1"
+                              Height="26"
+                              VerticalContentAlignment="Center"/>
+                </Grid>
+            </StackPanel>
+        </GroupBox>
+
+        <!-- 3. Category Filter -->
+        <GroupBox Header="3. Lọc Category (áp dụng khi quét chọn)">
+            <StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                    <Button x:Name="btn_cat_all" Content="Tất cả" Style="{StaticResource MiniPresetButton}"/>
+                    <Button x:Name="btn_cat_struct" Content="Kết cấu" Style="{StaticResource MiniPresetButton}"/>
+                    <Button x:Name="btn_cat_wallcol" Content="Tường &amp; Cột" Style="{StaticResource MiniPresetButton}"/>
+                    <Button x:Name="btn_cat_default" Content="Mặc định View" Style="{StaticResource MiniPresetButton}"/>
+                    <Button x:Name="btn_cat_none" Content="Bỏ chọn" Style="{StaticResource MiniPresetButton}"/>
+                </StackPanel>
+
+                <UniformGrid x:Name="grid_categories" Columns="2" Margin="0,2,0,2"/>
+
+                <TextBlock x:Name="txt_cat_hint"
+                           Text="Gợi ý: trên Mặt bằng, Sàn/Trần/Mái mặc định bỏ tích để khi quét không bị che phủ tường &amp; cột."
+                           FontSize="11"
+                           Foreground="#6B7280"
+                           TextWrapping="Wrap"
+                           Margin="0,4,0,0"/>
+            </StackPanel>
+        </GroupBox>
+
+        <!-- 4. Geometry Options -->
+        <GroupBox Header="4. Tùy chọn xử lý hình học">
+            <StackPanel>
+                <CheckBox x:Name="chk_boolean_union"
+                          Content="Gộp các biên dạng giao/chạm nhau thành 1 khối liền mạch (Boolean Union)"
+                          IsChecked="True"/>
+                <CheckBox x:Name="chk_clip_view"
+                          Content="Cắt hình học theo phạm vi View (Cut Plane / View Depth / Far Clip cho Model Link)"
+                          IsChecked="True"/>
+            </StackPanel>
+        </GroupBox>
+
+        <!-- Action Buttons -->
+        <StackPanel Orientation="Horizontal"
+                    HorizontalAlignment="Right"
+                    Margin="0,4,0,0">
+            <Button x:Name="btn_run"
+                    Content="Quét chọn &amp; Tạo Fill"
+                    MinWidth="150"
+                    Padding="14,0"
+                    Height="32"
+                    Margin="0,0,8,0"
+                    IsDefault="True"
+                    FontWeight="SemiBold"
+                    Foreground="White"
+                    Background="#2563EB"
+                    BorderBrush="#1D4ED8"
+                    Cursor="Hand"/>
+            <Button x:Name="btn_cancel"
+                    Content="Hủy"
+                    Width="82"
+                    Height="32"
+                    IsCancel="True"
+                    Background="White"
+                    BorderBrush="#D1D5DB"
+                    Cursor="Hand"/>
+        </StackPanel>
+    </StackPanel>
+</Window>
