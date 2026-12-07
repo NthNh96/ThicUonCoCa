@@ -29,6 +29,8 @@ from Autodesk.Revit.DB import (
     FilledRegionType,
     FilteredElementCollector,
     GeometryInstance,
+    GraphicsStyle,
+    GraphicsStyleType,
     Group,
     Level,
     Line,
@@ -41,6 +43,7 @@ from Autodesk.Revit.DB import (
     Plane,
     Reference,
     RevitLinkInstance,
+    Sketch,
     Solid,
     SolidUtils,
     SubTransaction,
@@ -1582,6 +1585,107 @@ def _build_revit_curveloops_from_shapes(doc, vframe, raw_shapes, use_boolean_uni
     return revit_loops
 
 
+DEFAULT_SKETCH_LINE_STYLE_NAME = u"0-1"
+
+
+def _get_line_style_id_by_name(doc, style_name=DEFAULT_SKETCH_LINE_STYLE_NAME):
+    """Find GraphicsStyle ElementId for a Line Style under OST_Lines."""
+    if doc is None or not style_name:
+        return None
+    target_norm = style_name.strip().lower()
+
+    try:
+        lines_cat = doc.Settings.Categories.get_Item(BuiltInCategory.OST_Lines)
+        if lines_cat is not None and lines_cat.SubCategories is not None:
+            fallback_gs = None
+            for subcat in lines_cat.SubCategories:
+                try:
+                    sname = subcat.Name or u""
+                    if sname == style_name:
+                        gs = subcat.GetGraphicsStyle(GraphicsStyleType.Projection)
+                        if gs is not None:
+                            return gs.Id
+                    elif sname.strip().lower() == target_norm and fallback_gs is None:
+                        fallback_gs = subcat.GetGraphicsStyle(GraphicsStyleType.Projection)
+                except Exception:
+                    continue
+            if fallback_gs is not None:
+                return fallback_gs.Id
+    except Exception:
+        pass
+
+    try:
+        fallback_id = None
+        for gs in FilteredElementCollector(doc).OfClass(GraphicsStyle):
+            try:
+                if gs.GraphicsStyleType != GraphicsStyleType.Projection:
+                    continue
+                gname = gs.Name or u""
+                if gname == style_name:
+                    if FilledRegion.IsValidLineStyleIdForFilledRegion(doc, gs.Id):
+                        return gs.Id
+                elif gname.strip().lower() == target_norm and fallback_id is None:
+                    if FilledRegion.IsValidLineStyleIdForFilledRegion(doc, gs.Id):
+                        fallback_id = gs.Id
+            except Exception:
+                continue
+        if fallback_id is not None:
+            return fallback_id
+    except Exception:
+        pass
+
+    return None
+
+
+def _apply_default_sketch_line_style(doc, filled_region, style_name=DEFAULT_SKETCH_LINE_STYLE_NAME):
+    """Set FilledRegion sketch boundary curves to Line Style '0-1'."""
+    if filled_region is None:
+        return
+    line_style_id = _get_line_style_id_by_name(doc, style_name)
+    if line_style_id is None or line_style_id == ElementId.InvalidElementId:
+        return
+
+    try:
+        if FilledRegion.IsValidLineStyleIdForFilledRegion(doc, line_style_id):
+            filled_region.SetLineStyleId(line_style_id)
+            return
+    except Exception:
+        pass
+
+    try:
+        sketch_id = filled_region.GetSketchId()
+        if not sketch_id or sketch_id == ElementId.InvalidElementId:
+            return
+        sketch = doc.GetElement(sketch_id)
+        if not isinstance(sketch, Sketch) or not hasattr(sketch, "GetAllElements"):
+            return
+        gs = doc.GetElement(line_style_id)
+        for eid in sketch.GetAllElements():
+            elem = doc.GetElement(eid)
+            if elem is None:
+                continue
+            changed = False
+            for bip in (
+                BuiltInParameter.BUILDING_CURVE_GSTYLE,
+                BuiltInParameter.FAMILY_ELEM_SUBCATEGORY,
+                BuiltInParameter.GRAPHIC_STYLE,
+            ):
+                p = elem.get_Parameter(bip)
+                if p and not p.IsReadOnly:
+                    try:
+                        if p.Set(line_style_id):
+                            changed = True
+                    except Exception:
+                        pass
+            if not changed and gs is not None and hasattr(elem, "LineStyle"):
+                try:
+                    elem.LineStyle = gs
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
 def _create_filled_region_in_active_tx(doc, fr_type_id, view_id, revit_loops):
     """Create 1 FilledRegion inside an already-started Transaction (with SubTransaction fallback)."""
     try:
@@ -1589,6 +1693,7 @@ def _create_filled_region_in_active_tx(doc, fr_type_id, view_id, revit_loops):
         for cl in revit_loops:
             cl_list.Add(cl)
         fr = FilledRegion.Create(doc, fr_type_id, view_id, cl_list)
+        _apply_default_sketch_line_style(doc, fr)
         return fr, len(revit_loops), 0, None
     except Exception:
         pass
@@ -1625,6 +1730,7 @@ def _create_filled_region_in_active_tx(doc, fr_type_id, view_id, revit_loops):
         for a in accepted:
             final_list.Add(a)
         fr = FilledRegion.Create(doc, fr_type_id, view_id, final_list)
+        _apply_default_sketch_line_style(doc, fr)
         return fr, len(accepted), dropped, None
     except Exception as ex:
         return None, 0, dropped, u"Không thể tạo Filled Region:\n{}".format(ex)
