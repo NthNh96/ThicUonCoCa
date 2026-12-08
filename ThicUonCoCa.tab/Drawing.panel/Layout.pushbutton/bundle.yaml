@@ -1,0 +1,6 @@
+title: "Layout"
+tooltip: >-
+  Tự động sắp xếp các Viewport được chọn nằm gọn trong khung viền trong của Sheet:
+  đặt view trên cùng bên trái có mép trái Crop View cách khung trong 68mm làm chuẩn,
+  căn thẳng cột theo mép trái Crop View, căn thẳng hàng ngang và căn thẳng tên Viewport.
+context: doc-project

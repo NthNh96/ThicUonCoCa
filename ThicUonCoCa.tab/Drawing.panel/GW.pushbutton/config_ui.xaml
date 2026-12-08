@@ -1,0 +1,142 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Cấu hình GW Insulation"
+        Width="420"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="NoResize"
+        Background="#F8FAFC"
+        FontFamily="Segoe UI">
+    <Border Padding="18">
+        <StackPanel>
+            <TextBlock Text="Cấu hình công cụ GW Insulation"
+                       FontSize="15"
+                       FontWeight="SemiBold"
+                       Foreground="#0F172A"
+                       Margin="0,0,0,4"/>
+            <TextBlock Text="Mặc định: Insulation Width = 50 mm, Bulge Ratio = 2.0, Parameter = 壁 GW文字 (chứa G)."
+                       FontSize="11.5"
+                       Foreground="#64748B"
+                       TextWrapping="Wrap"
+                       Margin="0,0,0,14"/>
+
+            <Border Background="#FFFFFF"
+                    BorderBrush="#E2E8F0"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="12"
+                    Margin="0,0,0,12">
+                <StackPanel>
+                    <TextBlock Text="Lọc tường GW"
+                               FontSize="12.5"
+                               FontWeight="SemiBold"
+                               Foreground="#1E293B"
+                               Margin="0,0,0,8"/>
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="155"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   Text="Tên Parameter:"
+                                   VerticalAlignment="Center"
+                                   Foreground="#334155"/>
+                        <TextBox Grid.Column="1"
+                                 x:Name="txt_param_name"
+                                 Height="26"
+                                 Padding="6,3"
+                                 VerticalContentAlignment="Center"/>
+                    </Grid>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="155"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   Text="Ký tự cần chứa:"
+                                   VerticalAlignment="Center"
+                                   Foreground="#334155"/>
+                        <TextBox Grid.Column="1"
+                                 x:Name="txt_keyword"
+                                 Height="26"
+                                 Padding="6,3"
+                                 VerticalContentAlignment="Center"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <Border Background="#FFFFFF"
+                    BorderBrush="#E2E8F0"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="12"
+                    Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="Thông số Insulation Batting"
+                               FontSize="12.5"
+                               FontWeight="SemiBold"
+                               Foreground="#1E293B"
+                               Margin="0,0,0,8"/>
+
+                    <CheckBox x:Name="chk_use_core_width"
+                              Content="Tự động lấy bề dày lớp Core của tường làm Insulation Width"
+                              Foreground="#334155"
+                              Margin="0,0,0,8"/>
+
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="155"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   Text="Insulation Width (mm):"
+                                   VerticalAlignment="Center"
+                                   Foreground="#334155"/>
+                        <TextBox Grid.Column="1"
+                                 x:Name="txt_width_mm"
+                                 Height="26"
+                                 Padding="6,3"
+                                 VerticalContentAlignment="Center"/>
+                    </Grid>
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="155"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   Text="Insulation Bulge Ratio:"
+                                   VerticalAlignment="Center"
+                                   Foreground="#334155"/>
+                        <TextBox Grid.Column="1"
+                                 x:Name="txt_bulge_ratio"
+                                 Height="26"
+                                 Padding="6,3"
+                                 VerticalContentAlignment="Center"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="btn_reset"
+                        Content="Mặc định"
+                        Width="82"
+                        Height="30"
+                        Margin="0,0,8,0"/>
+                <Button x:Name="btn_cancel"
+                        Content="Hủy"
+                        Width="72"
+                        Height="30"
+                        Margin="0,0,8,0"/>
+                <Button x:Name="btn_run"
+                        Content="Lưu &amp; Chạy"
+                        Width="104"
+                        Height="30"
+                        Background="#C2410C"
+                        Foreground="#FFFFFF"
+                        FontWeight="SemiBold"
+                        IsDefault="True"/>
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</Window>

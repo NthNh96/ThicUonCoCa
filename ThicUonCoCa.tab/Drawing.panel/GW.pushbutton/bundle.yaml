@@ -1,0 +1,8 @@
+title: "GW"
+tooltip: >-
+  Tự động vẽ và cập nhật đường Insulation Batting theo Core Centerline của các tường
+  có tham số "壁 GW文字" chứa chữ "G" trong View mặt bằng hiện hành.
+  - Tự động cắt dừng line ngang khung cửa (bao gồm cửa mở quay, cửa lùa ngoài và cửa lùa âm tường).
+  - Tự động cập nhật vị trí line khi tường hoặc cửa thay đổi, không vẽ trùng sau nhiều lần chạy.
+  - Giữ phím Shift khi bấm để cấu hình Insulation Width, Bulge Ratio và tên Parameter.
+context: doc-project

@@ -1,0 +1,5 @@
+title: "Pick\nRefPlane"
+tooltip: >-
+  Chọn 1 Reference Plane mẫu rồi bấm lệnh để tự động chọn toàn bộ các Reference Plane
+  có cùng Subcategory trong view hiện hành.
+  Nếu chưa chọn sẵn, lệnh sẽ cho phép chọn trực tiếp 1 Reference Plane trên màn hình.

@@ -8,12 +8,22 @@ import math
 import tempfile
 import clr
 
+try:
+    import unicodedata
+except Exception:
+    unicodedata = None
+
+clr.AddReference("System")
 clr.AddReference("System.Windows.Forms")
 clr.AddReference("System.Drawing")
 
+from System.IO import File as NetFile
+from System.Text import Encoding as NetEncoding
 from System.Windows.Forms import (
-    Form, ComboBox, ComboBoxStyle, Button, Label, DialogResult,
-    FormStartPosition, FormBorderStyle
+    Form, ComboBox, ComboBoxStyle, AutoCompleteMode, Button, Label,
+    DialogResult, FormStartPosition, FormBorderStyle, Keys,
+    Cursor, Cursors, MessageBox, MessageBoxButtons, MessageBoxIcon,
+    TextRenderer
 )
 from System.Drawing import Point, Size, Font, FontStyle
 
@@ -41,9 +51,23 @@ TAG_ROWS = [
     u"Tường eo",
 ]
 
-CONFIG_PATH = os.path.join(tempfile.gettempdir(), "ThicUonCoCa_RoomTag_Config.json")
+LEGACY_CONFIG_PATH = os.path.join(tempfile.gettempdir(), "ThicUonCoCa_RoomTag_Config.json")
 DEBUG_LOG_PATH = os.path.join(tempfile.gettempdir(), "ThicUonCoCa_RoomTag_Debug.log")
 _DEBUG_LINES = []
+
+
+def _get_config_path():
+    base_dir = os.environ.get("APPDATA") or os.path.expanduser("~") or tempfile.gettempdir()
+    cfg_dir = os.path.join(base_dir, "ThicUonCoCa")
+    try:
+        if not os.path.exists(cfg_dir):
+            os.makedirs(cfg_dir)
+        return os.path.join(cfg_dir, "RoomTag_History.json")
+    except Exception:
+        return LEGACY_CONFIG_PATH
+
+
+CONFIG_PATH = _get_config_path()
 
 
 def dbg(msg):
@@ -81,27 +105,166 @@ def is_invalid_id(elem_id):
     return elem_id is None or elem_id == ElementId.InvalidElementId or get_id_val(elem_id) == -1
 
 
-def load_saved_choices():
+def _to_text(val):
+    if val is None:
+        return u""
     try:
-        if os.path.exists(CONFIG_PATH):
-            with io.open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, dict):
-                    return data
+        if isinstance(val, unicode):
+            return val
+    except NameError:
+        if isinstance(val, str):
+            return val
+    try:
+        return val.decode("utf-8")
     except Exception:
-        pass
-    return {}
+        try:
+            return u"{0}".format(val)
+        except Exception:
+            return u""
 
 
-def save_choices(choice_map):
+def _normalize_search_text(text):
+    s = _to_text(text).strip().lower()
+    if not s:
+        return u""
+    s = s.replace(u"đ", u"d")
+    if unicodedata is not None:
+        try:
+            decomposed = unicodedata.normalize("NFD", s)
+            s = u"".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+        except Exception:
+            pass
+    return s
+
+
+def _get_doc_key(document):
+    if document is None:
+        return u""
     try:
-        raw = json.dumps(choice_map, ensure_ascii=True)
-        if not isinstance(raw, type(u"")):
-            raw = raw.decode("utf-8")
-        with io.open(CONFIG_PATH, "w", encoding="utf-8") as f:
-            f.write(raw)
+        p = _to_text(document.PathName).strip()
+        if p:
+            return p.lower()
     except Exception:
         pass
+    try:
+        t = _to_text(document.Title).strip()
+        if t:
+            return u"title:" + t.lower()
+    except Exception:
+        pass
+    return u""
+
+
+def _read_json_file(path):
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        raw = NetFile.ReadAllText(path, NetEncoding.UTF8)
+        if raw:
+            return json.loads(_to_text(raw))
+    except Exception:
+        pass
+    try:
+        with io.open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def _write_json_file(path, data):
+    if not path:
+        return False
+    try:
+        parent = os.path.dirname(path)
+        if parent and not os.path.exists(parent):
+            os.makedirs(parent)
+    except Exception:
+        pass
+    try:
+        raw = json.dumps(data, ensure_ascii=False, indent=2)
+    except Exception:
+        raw = json.dumps(data, ensure_ascii=True, indent=2)
+    raw_u = _to_text(raw)
+    try:
+        NetFile.WriteAllText(path, raw_u, NetEncoding.UTF8)
+        return True
+    except Exception:
+        pass
+    try:
+        with io.open(path, "w", encoding="utf-8") as f:
+            f.write(raw_u)
+        return True
+    except Exception:
+        return False
+
+
+def load_saved_choices(doc_key=None):
+    """
+    Trả về tuple (saved_map, from_same_doc).
+    Ưu tiên lịch sử gần nhất của chính dự án hiện tại, nếu chưa có thì dùng lịch sử lần chạy gần nhất.
+    """
+    data = _read_json_file(CONFIG_PATH)
+    if not isinstance(data, dict):
+        data = _read_json_file(LEGACY_CONFIG_PATH)
+    if not isinstance(data, dict):
+        return {}, False
+
+    if "last" in data or "by_doc" in data:
+        by_doc = data.get("by_doc")
+        if doc_key and isinstance(by_doc, dict):
+            doc_entry = by_doc.get(doc_key)
+            if isinstance(doc_entry, dict) and doc_entry:
+                return doc_entry, True
+        last_entry = data.get("last")
+        if isinstance(last_entry, dict):
+            return last_entry, False
+        return {}, False
+
+    # Tương thích định dạng phẳng cũ {row_name: label}
+    return data, False
+
+
+def save_choices(choice_map, doc_key=None):
+    clean_map = {}
+    for k, v in choice_map.items():
+        ku = _to_text(k)
+        if isinstance(v, dict):
+            clean_map[ku] = {
+                "label": _to_text(v.get("label", u"None")) or u"None",
+                "id": int(v.get("id", -1)),
+            }
+        else:
+            clean_map[ku] = {
+                "label": _to_text(v) or u"None",
+                "id": -1,
+            }
+
+    store = _read_json_file(CONFIG_PATH)
+    if not isinstance(store, dict) or ("last" not in store and "by_doc" not in store):
+        store = {"last": {}, "by_doc": {}, "doc_order": []}
+
+    store["last"] = clean_map
+    by_doc = store.get("by_doc")
+    if not isinstance(by_doc, dict):
+        by_doc = {}
+    doc_order = store.get("doc_order")
+    if not isinstance(doc_order, list):
+        doc_order = list(by_doc.keys())
+
+    if doc_key:
+        dk = _to_text(doc_key)
+        by_doc[dk] = clean_map
+        if dk in doc_order:
+            doc_order.remove(dk)
+        doc_order.append(dk)
+        while len(doc_order) > 30:
+            oldest = doc_order.pop(0)
+            if oldest in by_doc:
+                del by_doc[oldest]
+
+    store["by_doc"] = by_doc
+    store["doc_order"] = doc_order
+    _write_json_file(CONFIG_PATH, store)
 
 
 def clamp(val, lo, hi):
@@ -2061,7 +2224,7 @@ class RoomSourceDialog(Form):
 
     def __init__(self, host_count, link_count):
         self.Text = u"Chọn nguồn Room cần Tag"
-        self.Size = Size(420, 245)
+        self.ClientSize = Size(406, 214)
         self.StartPosition = FormStartPosition.CenterScreen
         self.FormBorderStyle = FormBorderStyle.FixedDialog
         self.MaximizeBox = False
@@ -2073,7 +2236,7 @@ class RoomSourceDialog(Form):
             host_count, link_count
         )
         lbl.Location = Point(16, 14)
-        lbl.Size = Size(380, 22)
+        lbl.Size = Size(374, 22)
         lbl.Font = Font(lbl.Font, FontStyle.Bold)
         self.Controls.Add(lbl)
 
@@ -2099,104 +2262,379 @@ class RoomSourceDialog(Form):
 
 
 class RoomTagOptionForm(Form):
-    def __init__(self, room_items, tag_labels, label_to_id):
+    def __init__(self, room_items, tag_labels, label_to_id, doc_key=None):
         self.Text = u"Tùy chọn Tag Room"
-        self.label_to_id = label_to_id
-        row_h = 38
-        top_offset = 46
-        form_h = top_offset + len(TAG_ROWS) * row_h + 72
-        self.Size = Size(530, form_h)
+        self.tag_labels = [_to_text(x) for x in tag_labels]
+        self.label_to_id = {}
+        self.id_to_label = {}
+        self.lower_to_label = {}
+        self.norm_cache = {}
+        for lbl_text in self.tag_labels:
+            eid = label_to_id.get(lbl_text, ElementId.InvalidElementId)
+            self.label_to_id[lbl_text] = eid
+            self.lower_to_label[lbl_text.lower()] = lbl_text
+            self.norm_cache[lbl_text] = _normalize_search_text(lbl_text)
+            if not is_invalid_id(eid):
+                self.id_to_label[get_id_val(eid)] = lbl_text
+
+        self.doc_key = doc_key if doc_key is not None else _get_doc_key(doc)
+        self.selected_options = None
+        self.combos = {}
+        self._is_updating_combo = False
+
+        pad_x = 18
+        row_h = 40
+        top_offset = 48
+        btn_y = top_offset + len(TAG_ROWS) * row_h + 18
+        btn_h = 34
+        client_w = 570
+        client_h = btn_y + btn_h + 26
+
+        self.ClientSize = Size(client_w, client_h)
         self.StartPosition = FormStartPosition.CenterScreen
         self.FormBorderStyle = FormBorderStyle.FixedDialog
         self.MaximizeBox = False
         self.MinimizeBox = False
-        self.selected_options = None
-        self.combos = {}
 
         n_host = sum(1 for it in room_items if not it.is_linked)
         n_link = sum(1 for it in room_items if it.is_linked)
         if n_host > 0 and n_link > 0:
-            summary = u"Đã chọn {0} Room ({1} Host, {2} Link). Chọn Type tag:".format(
+            summary = u"Đã chọn {0} Room ({1} Host, {2} Link). Chọn hoặc nhập tên Type tag:".format(
                 len(room_items), n_host, n_link
             )
         elif n_link > 0:
-            summary = u"Đã chọn {0} Linked Room. Chọn Type tag (hoặc None để bỏ qua):".format(n_link)
+            summary = u"Đã chọn {0} Linked Room. Chọn hoặc nhập tên Type tag (None để bỏ qua):".format(n_link)
         else:
-            summary = u"Đã chọn {0} Room. Chọn Type tag (hoặc None để bỏ qua):".format(n_host)
+            summary = u"Đã chọn {0} Room. Chọn hoặc nhập tên Type tag (None để bỏ qua):".format(n_host)
 
         lbl_info = Label()
         lbl_info.Text = summary
-        lbl_info.Location = Point(16, 12)
-        lbl_info.Size = Size(490, 22)
+        lbl_info.Location = Point(pad_x, 14)
+        lbl_info.Size = Size(client_w - 2 * pad_x, 24)
         lbl_info.Font = Font(lbl_info.Font, FontStyle.Bold)
         self.Controls.Add(lbl_info)
 
-        saved_map = load_saved_choices()
+        saved_map, from_same_doc = load_saved_choices(self.doc_key)
+        combo_w = 396
+        dropdown_w = self._compute_dropdown_width(combo_w)
 
         for idx, row_name in enumerate(TAG_ROWS):
             y = top_offset + idx * row_h
 
             lbl = Label()
             lbl.Text = row_name
-            lbl.Location = Point(16, y + 5)
-            lbl.Size = Size(145, 24)
+            lbl.Location = Point(pad_x, y + 6)
+            lbl.Size = Size(132, 24)
             self.Controls.Add(lbl)
 
             cmb = ComboBox()
-            cmb.DropDownStyle = ComboBoxStyle.DropDownList
-            cmb.Location = Point(168, y + 2)
-            cmb.Size = Size(332, 26)
-            saved_lbl = saved_map.get(row_name, "None")
-            sel_idx = 0
-            for i_lbl, lbl_text in enumerate(tag_labels):
-                cmb.Items.Add(lbl_text)
-                if lbl_text == saved_lbl:
-                    sel_idx = i_lbl
-            cmb.SelectedIndex = sel_idx
+            cmb.DropDownStyle = ComboBoxStyle.DropDown
+            cmb.AutoCompleteMode = AutoCompleteMode.None
+            cmb.IntegralHeight = False
+            cmb.MaxDropDownItems = 14
+            cmb.Location = Point(156, y + 2)
+            cmb.Size = Size(combo_w, 28)
+            cmb.DropDownWidth = dropdown_w
+
+            initial_label = self._resolve_saved_entry(saved_map.get(row_name), from_same_doc)
+            self._populate_combo(cmb, self.tag_labels, select_label=initial_label)
+
+            cmb.TextUpdate += self._on_combo_text_update
+            cmb.DropDown += self._on_combo_dropdown
+            cmb.DropDownClosed += self._on_combo_dropdown_closed
+            cmb.KeyDown += self._on_combo_key_down
+            cmb.Leave += self._on_combo_leave
+            cmb.Enter += self._on_combo_enter
+
             self.Controls.Add(cmb)
             self.combos[row_name] = cmb
 
-        btn_y = top_offset + len(TAG_ROWS) * row_h + 12
-
         btn_reset = Button()
         btn_reset.Text = u"Đặt lại None"
-        btn_reset.Location = Point(16, btn_y)
-        btn_reset.Size = Size(105, 30)
+        btn_reset.Location = Point(pad_x, btn_y)
+        btn_reset.Size = Size(115, btn_h)
         btn_reset.Click += self._on_reset
         self.Controls.Add(btn_reset)
 
         btn_ok = Button()
         btn_ok.Text = u"Tag Room"
-        btn_ok.Location = Point(292, btn_y)
-        btn_ok.Size = Size(98, 30)
+        btn_ok.Location = Point(client_w - pad_x - 102 - 10 - 104, btn_y)
+        btn_ok.Size = Size(104, btn_h)
         btn_ok.Click += self._on_ok
         self.Controls.Add(btn_ok)
 
         btn_cancel = Button()
         btn_cancel.Text = u"Hủy"
-        btn_cancel.Location = Point(402, btn_y)
-        btn_cancel.Size = Size(98, 30)
+        btn_cancel.Location = Point(client_w - pad_x - 102, btn_y)
+        btn_cancel.Size = Size(102, btn_h)
         btn_cancel.DialogResult = DialogResult.Cancel
         self.Controls.Add(btn_cancel)
 
+        self._btn_ok = btn_ok
+        self._btn_cancel = btn_cancel
         self.AcceptButton = btn_ok
         self.CancelButton = btn_cancel
 
+    def _compute_dropdown_width(self, min_w):
+        max_w = min_w
+        try:
+            for lbl_text in self.tag_labels:
+                sz = TextRenderer.MeasureText(lbl_text, self.Font)
+                if sz.Width + 32 > max_w:
+                    max_w = sz.Width + 32
+        except Exception:
+            for lbl_text in self.tag_labels:
+                est = len(lbl_text) * 7 + 36
+                if est > max_w:
+                    max_w = est
+        return min(max(max_w, min_w), 680)
+
+    def _resolve_saved_entry(self, entry, from_same_doc):
+        if entry is None:
+            return u"None"
+        saved_lbl = u"None"
+        saved_id = -1
+        if isinstance(entry, dict):
+            saved_lbl = _to_text(entry.get("label", u"None")).strip() or u"None"
+            try:
+                saved_id = int(entry.get("id", -1))
+            except Exception:
+                saved_id = -1
+        else:
+            saved_lbl = _to_text(entry).strip() or u"None"
+
+        if saved_lbl.lower() == u"none":
+            return u"None"
+        if saved_lbl in self.label_to_id:
+            return saved_lbl
+        if from_same_doc and saved_id in self.id_to_label:
+            return self.id_to_label[saved_id]
+        ci = self.lower_to_label.get(saved_lbl.lower())
+        if ci is not None:
+            return ci
+        return u"None"
+
+    def _filter_labels(self, query):
+        q_raw = _to_text(query).strip()
+        if not q_raw:
+            return list(self.tag_labels)
+        q_norm = _normalize_search_text(q_raw)
+        tokens = [t for t in q_norm.split() if t]
+        if not tokens:
+            return list(self.tag_labels)
+
+        scored = []
+        for idx, lbl in enumerate(self.tag_labels):
+            lbl_norm = self.norm_cache.get(lbl, _normalize_search_text(lbl))
+            if not all(tok in lbl_norm for tok in tokens):
+                continue
+
+            if lbl_norm == q_norm:
+                rank = 0
+            elif lbl_norm.startswith(q_norm):
+                rank = 1
+            else:
+                # Ưu tiên khớp ngay phần tên Type sau dấu ':'
+                after_colon = lbl_norm.split(u":", 1)[1].strip() if u":" in lbl_norm else lbl_norm
+                if after_colon.startswith(q_norm):
+                    rank = 2
+                else:
+                    rank = 3
+            scored.append((rank, idx, lbl))
+
+        scored.sort(key=lambda x: (x[0], x[1]))
+        return [x[2] for x in scored]
+
+    def _populate_combo(self, cmb, items, select_label=None):
+        self._is_updating_combo = True
+        try:
+            cmb.BeginUpdate()
+            cmb.Items.Clear()
+            sel_idx = -1
+            for i, lbl_text in enumerate(items):
+                cmb.Items.Add(lbl_text)
+                if select_label is not None and lbl_text == select_label:
+                    sel_idx = i
+            cmb.EndUpdate()
+            if sel_idx >= 0:
+                cmb.SelectedIndex = sel_idx
+                cmb.Text = select_label
+            elif select_label is None:
+                cmb.SelectedIndex = -1
+        finally:
+            self._is_updating_combo = False
+
+    def _on_combo_enter(self, sender, args):
+        if _to_text(sender.Text).strip().lower() == u"none":
+            try:
+                sender.SelectAll()
+            except Exception:
+                pass
+
+    def _on_combo_text_update(self, sender, args):
+        if self._is_updating_combo:
+            return
+        typed = _to_text(sender.Text)
+        sel_start = sender.SelectionStart
+        matches = self._filter_labels(typed)
+
+        self._is_updating_combo = True
+        try:
+            if not matches and sender.DroppedDown:
+                sender.DroppedDown = False
+
+            sender.BeginUpdate()
+            sender.Items.Clear()
+            for item in matches:
+                sender.Items.Add(item)
+            sender.EndUpdate()
+            sender.SelectedIndex = -1
+
+            if typed.strip() and matches and sender.Focused:
+                if not sender.DroppedDown:
+                    self.AcceptButton = None
+                    self.CancelButton = None
+                    sender.DroppedDown = True
+                Cursor.Current = Cursors.Default
+
+            sender.Text = typed
+            pos = min(max(sel_start, 0), len(typed))
+            sender.SelectionStart = pos
+            sender.SelectionLength = 0
+        finally:
+            self._is_updating_combo = False
+
+    def _on_combo_dropdown(self, sender, args):
+        self.AcceptButton = None
+        self.CancelButton = None
+        if self._is_updating_combo:
+            return
+        cur_text = _to_text(sender.Text).strip()
+        # Nếu đang hiển thị đầy đủ một label hợp lệ (hoặc rỗng) mà danh sách trước đó đã bị lọc, nạp lại toàn bộ
+        if sender.Items.Count < len(self.tag_labels):
+            exact = self.lower_to_label.get(cur_text.lower())
+            if cur_text == u"" or exact is not None:
+                self._populate_combo(sender, self.tag_labels, select_label=(exact or u"None"))
+
+    def _on_combo_dropdown_closed(self, sender, args):
+        self.AcceptButton = self._btn_ok
+        self.CancelButton = self._btn_cancel
+
+    def _commit_combo_from_dropdown(self, cmb):
+        chosen = None
+        if cmb.SelectedIndex >= 0 and cmb.SelectedItem is not None:
+            chosen = _to_text(cmb.SelectedItem)
+        elif cmb.Items.Count > 0:
+            chosen = _to_text(cmb.Items[0])
+
+        if cmb.DroppedDown:
+            cmb.DroppedDown = False
+        self.AcceptButton = self._btn_ok
+        self.CancelButton = self._btn_cancel
+
+        if chosen and chosen in self.label_to_id:
+            self._populate_combo(cmb, self.tag_labels, select_label=chosen)
+            cmb.SelectionStart = len(chosen)
+            cmb.SelectionLength = 0
+
+    def _on_combo_key_down(self, sender, args):
+        if sender.DroppedDown:
+            if args.KeyCode == Keys.Enter:
+                self._commit_combo_from_dropdown(sender)
+                args.Handled = True
+                args.SuppressKeyPress = True
+            elif args.KeyCode == Keys.Escape:
+                sender.DroppedDown = False
+                self.AcceptButton = self._btn_ok
+                self.CancelButton = self._btn_cancel
+                args.Handled = True
+                args.SuppressKeyPress = True
+
+    def _resolve_combo_text(self, cmb):
+        raw_text = _to_text(cmb.Text).strip()
+        if not raw_text or raw_text.lower() == u"none":
+            return u"None", "ok"
+        if raw_text in self.label_to_id:
+            return raw_text, "ok"
+        ci = self.lower_to_label.get(raw_text.lower())
+        if ci is not None:
+            return ci, "ok"
+
+        matches = self._filter_labels(raw_text)
+        non_none = [m for m in matches if m != u"None"]
+        if len(non_none) == 1:
+            return non_none[0], "ok"
+        if len(matches) == 1:
+            return matches[0], "ok"
+        if len(matches) > 1:
+            return matches, "ambiguous"
+        return None, "not_found"
+
+    def _on_combo_leave(self, sender, args):
+        if self._is_updating_combo:
+            return
+        resolved, status = self._resolve_combo_text(sender)
+        if status == "ok":
+            self._populate_combo(sender, self.tag_labels, select_label=resolved)
+
     def _on_reset(self, sender, args):
         for cmb in self.combos.values():
-            cmb.SelectedIndex = 0
+            self._populate_combo(cmb, self.tag_labels, select_label=u"None")
 
     def _on_ok(self, sender, args):
         result = {}
         to_save = {}
         for row_name in TAG_ROWS:
             cmb = self.combos[row_name]
-            chosen = cmb.SelectedItem
-            to_save[row_name] = chosen if chosen else "None"
-            eid = self.label_to_id.get(chosen, ElementId.InvalidElementId)
+            resolved, status = self._resolve_combo_text(cmb)
+            if status == "not_found":
+                MessageBox.Show(
+                    self,
+                    u"Không tìm thấy Room Tag nào khớp với '{0}' ở mục '{1}'.\nVui lòng chọn lại từ danh sách hoặc để trống / None.".format(
+                        _to_text(cmb.Text).strip(), row_name
+                    ),
+                    u"Tùy chọn Tag Room",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning,
+                )
+                cmb.Focus()
+                cmb.SelectAll()
+                return
+            if status == "ambiguous":
+                typed_before = _to_text(cmb.Text).strip()
+                MessageBox.Show(
+                    self,
+                    u"Từ khóa '{0}' ở mục '{1}' đang khớp với nhiều Room Tag ({2} kết quả).\nVui lòng chọn chính xác 1 loại tag từ danh sách.".format(
+                        typed_before, row_name, len(resolved)
+                    ),
+                    u"Tùy chọn Tag Room",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information,
+                )
+                self._populate_combo(cmb, resolved, select_label=None)
+                cmb.Focus()
+                self._is_updating_combo = True
+                try:
+                    self.AcceptButton = None
+                    self.CancelButton = None
+                    cmb.DroppedDown = True
+                    cmb.Text = typed_before
+                    cmb.SelectionStart = len(typed_before)
+                    cmb.SelectionLength = 0
+                finally:
+                    self._is_updating_combo = False
+                return
+
+            self._populate_combo(cmb, self.tag_labels, select_label=resolved)
+            eid = self.label_to_id.get(resolved, ElementId.InvalidElementId)
+            to_save[row_name] = {
+                "label": resolved,
+                "id": get_id_val(eid) if not is_invalid_id(eid) else -1,
+            }
             if not is_invalid_id(eid):
                 result[row_name] = eid
-        save_choices(to_save)
+
+        save_choices(to_save, doc_key=self.doc_key)
         self.selected_options = result
         self.DialogResult = DialogResult.OK
         self.Close()
