@@ -1,0 +1,10 @@
+{
+  "default_offset_wall_mm": 0.0, 
+  "default_sweep_type_name": "幅木 木製 H60", 
+  "cleanup_orphans": true, 
+  "excluded_keywords_text": "EV, EPS, PS, AL, 階段室", 
+  "mode": "visible_walls", 
+  "include_separators": true, 
+  "include_columns": true, 
+  "default_offset_level_mm": 0.0
+}

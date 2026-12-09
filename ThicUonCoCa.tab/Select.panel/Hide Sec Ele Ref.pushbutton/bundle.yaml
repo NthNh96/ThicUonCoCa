@@ -1,0 +1,7 @@
+title: "Hide\nSec/Ele/Ref"
+tooltip: >-
+  Ẩn hoặc hiện nhanh các đối tượng Section, Elevation và Reference Plane
+  trong view hiện hành.
+  Tự động áp dụng vào View Template (nếu View Template đang kiểm soát
+  V/G Overrides Annotation) hoặc trực tiếp vào View (nếu Template là None
+  hoặc không kiểm soát Annotation).

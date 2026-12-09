@@ -1,0 +1,8 @@
+title: "Join"
+tooltip: |
+  Tự động Join Geometry giữa các tường theo 3 quy tắc:
+  - 2 tường song song gần sát nhau (khoảng cách tâm Core Centerline < 230mm).
+  - Các tường thẳng hàng nối tiếp nhau.
+  - Các tường vuông góc dạng ngã ba (đầu tường bị Disallow Join là yếu thế).
+  Không join các tường vuông góc đâm vào giữa thân tường chạy liên tục.
+context: doc-project

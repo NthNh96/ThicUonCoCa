@@ -1,0 +1,7 @@
+title: "Wall Sweep"
+tooltip: >-
+  Tự động vẽ và cập nhật Wall Sweep (len chân tường / phào chỉ) chạy quanh các mặt tường
+  bên trong từng Room được chọn trên Revit 2024 (pyRevit 7.0).
+  Cho phép chọn loại Type Name Wall Sweep, chỉnh Offset From Level / Offset From Wall,
+  tự nhận diện đúng mặt tường quay vào Room và tự bỏ qua phòng chứa EV, EPS, PS, AL, 階段室.
+context: doc-project
