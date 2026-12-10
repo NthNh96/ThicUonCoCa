@@ -1,0 +1,230 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Tạo &amp; Cập Nhật Railing Theo Room - Revit 2024"
+        Width="980"
+        Height="640"
+        MinWidth="840"
+        MinHeight="480"
+        WindowStartupLocation="CenterScreen"
+        Background="#F7F8FA"
+        FontFamily="Segoe UI"
+        FontSize="12.5">
+    <Window.Resources>
+        <Style TargetType="Border" x:Key="CardBorder">
+            <Setter Property="BorderBrush" Value="#D0D7DE"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="Padding" Value="10,8,10,8"/>
+            <Setter Property="Margin" Value="0,0,0,8"/>
+        </Style>
+        <Style TargetType="Button" x:Key="SecondaryBtn">
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="Padding" Value="10,0"/>
+            <Setter Property="Margin" Value="0,0,6,0"/>
+            <Setter Property="Background" Value="#FFFFFF"/>
+            <Setter Property="BorderBrush" Value="#CBD5E1"/>
+            <Setter Property="Foreground" Value="#1F2937"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <StackPanel Grid.Row="0" Margin="0,0,0,8">
+            <TextBlock Text="TẠO &amp; CẬP NHẬT RAILING THEO ROOM (MẶT FINISH TƯỜNG TRONG)"
+                       FontSize="15"
+                       FontWeight="Bold"
+                       Foreground="#1F2937"/>
+            <TextBlock x:Name="txt_status"
+                       Text="View hiện hành • Revit 2024 • pyRevit 7.0"
+                       FontSize="11.5"
+                       Foreground="#6B7280"
+                       Margin="0,2,0,0"/>
+        </StackPanel>
+
+        <!-- Options Card -->
+        <Border Grid.Row="1" Style="{StaticResource CardBorder}">
+            <StackPanel>
+                <!-- Row 1: Railing Type, Door Clearance & Base Offset -->
+                <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="66"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="66"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock Grid.Column="0"
+                               Text="Loại Railing:"
+                               FontWeight="SemiBold"
+                               VerticalAlignment="Center"
+                               Margin="0,0,8,0"/>
+                    <ComboBox x:Name="cb_bulk_type"
+                              Grid.Column="1"
+                              Height="26"
+                              Margin="0,0,12,0"
+                              VerticalContentAlignment="Center"/>
+                    <TextBlock Grid.Column="2"
+                               Text="Cách khung cửa (mm):"
+                               FontWeight="SemiBold"
+                               Foreground="#1B6E5E"
+                               VerticalAlignment="Center"
+                               Margin="0,0,6,0"/>
+                    <TextBox x:Name="tb_door_clearance"
+                             Grid.Column="3"
+                             Text="150"
+                             Height="25"
+                             HorizontalContentAlignment="Right"
+                             VerticalContentAlignment="Center"
+                             Padding="4,0"
+                             Margin="0,0,12,0"
+                             ToolTip="Khoảng cách từ điểm đầu/cuối Railing tới mép khung cửa đi (mặc định 150 mm). Nhấn Enter để cập nhật xem trước."/>
+                    <TextBlock Grid.Column="4"
+                               Text="Base Offset:"
+                               VerticalAlignment="Center"
+                               Margin="0,0,6,0"/>
+                    <TextBox x:Name="tb_bulk_offset"
+                             Grid.Column="5"
+                             Text="0"
+                             Height="25"
+                             HorizontalContentAlignment="Right"
+                             VerticalContentAlignment="Center"
+                             Padding="4,0"
+                             Margin="0,0,10,0"/>
+                    <Button x:Name="btn_apply_bulk"
+                            Grid.Column="6"
+                            Content="Áp dụng tất cả"
+                            Height="26"
+                            Padding="10,0"
+                            Background="#FDF2F8"
+                            BorderBrush="#E11D74"
+                            Foreground="#B80D57"
+                            FontWeight="SemiBold"/>
+                </Grid>
+
+                <!-- Row 2: Low Window Avoidance with custom Sill Height & In-Place Info -->
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="72"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <CheckBox x:Name="chk_low_windows"
+                              Grid.Column="0"
+                              Content="Tránh cửa sổ sát sàn"
+                              Foreground="#1B6E5E"
+                              FontWeight="SemiBold"
+                              VerticalAlignment="Center"
+                              Margin="0,0,10,0"
+                              ToolTip="Ngoài cửa đi (Door), cũng tránh các cửa sổ có Sill Height nhỏ hơn hoặc bằng giá trị nhập bên cạnh."/>
+                    <TextBlock Grid.Column="1"
+                               Text="Sill Height &lt;= (mm):"
+                               VerticalAlignment="Center"
+                               Foreground="#374151"
+                               Margin="0,0,6,0"/>
+                    <TextBox x:Name="tb_window_sill"
+                             Grid.Column="2"
+                             Text="150"
+                             Height="25"
+                             HorizontalContentAlignment="Right"
+                             VerticalContentAlignment="Center"
+                             Padding="4,0"
+                             Margin="0,0,14,0"
+                             ToolTip="Nhập cao độ bệ cửa sổ (Sill Height, mm) tối đa muốn tránh. Nhấn Enter để cập nhật xem trước."/>
+                    <TextBlock Grid.Column="3"
+                               Text="Cập nhật trực tiếp trên Railing hiện có khi Room hoặc cửa thay đổi (giữ nguyên Dim &amp; Tag)."
+                               FontSize="11.5"
+                               Foreground="#6B7280"
+                               VerticalAlignment="Center"
+                               HorizontalAlignment="Right"
+                               TextTrimming="CharacterEllipsis"/>
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <!-- Action Toolbar -->
+        <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,6">
+            <Button x:Name="btn_pick_rooms"
+                    Content="Chọn Room trên View..."
+                    Height="26"
+                    Padding="12,0"
+                    Margin="0,0,8,0"
+                    Background="#ECFDF5"
+                    BorderBrush="#1B6E5E"
+                    Foreground="#1B6E5E"
+                    FontWeight="SemiBold"/>
+            <Button x:Name="btn_select_all" Content="Chọn tất cả" Style="{StaticResource SecondaryBtn}"/>
+            <Button x:Name="btn_select_none" Content="Bỏ chọn" Style="{StaticResource SecondaryBtn}"/>
+            <Button x:Name="btn_select_changed" Content="Chỉ chọn Tạo mới / Cần cập nhật" Style="{StaticResource SecondaryBtn}"/>
+            <Button x:Name="btn_reset_all_rooms" Content="Hiện tất cả Room trên Level" Style="{StaticResource SecondaryBtn}"/>
+        </StackPanel>
+
+        <!-- Table Column Header -->
+        <Border Grid.Row="3"
+                Background="#E5E7EB"
+                BorderBrush="#D0D7DE"
+                BorderThickness="1,1,1,0"
+                Padding="8,5">
+            <Grid x:Name="grd_header"/>
+        </Border>
+
+        <!-- Scrollable Room Rows -->
+        <Border Grid.Row="4"
+                Background="White"
+                BorderBrush="#D0D7DE"
+                BorderThickness="1">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
+                <StackPanel x:Name="pnl_rows" Margin="4"/>
+            </ScrollViewer>
+        </Border>
+
+        <!-- Footer -->
+        <Grid Grid.Row="5" Margin="0,10,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
+            <TextBlock x:Name="txt_summary"
+                       Grid.Column="0"
+                       Text=""
+                       VerticalAlignment="Center"
+                       FontWeight="SemiBold"
+                       Foreground="#1F2937"/>
+
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button x:Name="btn_run"
+                        Content="Tạo / Cập nhật"
+                        Width="130"
+                        Height="32"
+                        Margin="0,0,8,0"
+                        IsDefault="True"
+                        FontWeight="SemiBold"
+                        Foreground="White"
+                        Background="#E11D74"
+                        BorderBrush="#B80D57"/>
+                <Button x:Name="btn_cancel"
+                        Content="Hủy"
+                        Width="88"
+                        Height="32"
+                        IsCancel="True"
+                        Background="#FFFFFF"
+                        BorderBrush="#CBD5E1"/>
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>

@@ -24,6 +24,7 @@ def default_settings():
         "in_place_update": True,
         "excluded_keywords_text": u", ".join(DEFAULT_EXCLUDED_KEYWORDS),
         "default_ceiling_offset_mm": 2400.0,
+        "default_ceiling_type_name": u"",
         "default_floor_offset_mm": 0.0,
         "default_floor_type_name": u"*一般130",
     }

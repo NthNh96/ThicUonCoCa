@@ -193,8 +193,28 @@ class AutoFinishWindow(forms.WPFWindow):
         self.tb_excluded.Text = settings.get("excluded_keywords_text", u"EV, EPS, PS, AL, 階段室")
 
         self._default_ceil_off_mm = float(settings.get("default_ceiling_offset_mm", 2400.0))
+        self._default_ceil_type_name = settings.get("default_ceiling_type_name", u"")
         self._default_floor_off_mm = float(settings.get("default_floor_offset_mm", 0.0))
         self._default_floor_type_name = settings.get("default_floor_type_name", u"*一般130")
+
+        # Populate bulk Type & Height controls
+        for cname in self.ceiling_names:
+            self.cb_bulk_ceil.Items.Add(cname)
+        pref_cname = _find_default_type_name(self.ceiling_names, self._default_ceil_type_name)
+        if pref_cname is not None:
+            self.cb_bulk_ceil.SelectedItem = pref_cname
+        elif self.cb_bulk_ceil.Items.Count > 0:
+            self.cb_bulk_ceil.SelectedIndex = 0
+        self.tb_bulk_ceil_off.Text = _fmt_mm(self._default_ceil_off_mm)
+
+        for fname in self.floor_names:
+            self.cb_bulk_floor.Items.Add(fname)
+        pref_fname = _find_default_type_name(self.floor_names, self._default_floor_type_name)
+        if pref_fname is not None:
+            self.cb_bulk_floor.SelectedItem = pref_fname
+        elif self.cb_bulk_floor.Items.Count > 0:
+            self.cb_bulk_floor.SelectedIndex = 0
+        self.tb_bulk_floor_off.Text = _fmt_mm(self._default_floor_off_mm)
 
         # Bind events
         self.chk_ceiling.Checked += self._on_columns_toggle
@@ -202,6 +222,7 @@ class AutoFinishWindow(forms.WPFWindow):
         self.chk_floor.Checked += self._on_columns_toggle
         self.chk_floor.Unchecked += self._on_columns_toggle
         self.cb_mode.SelectionChanged += self._on_mode_changed
+        self.btn_apply_bulk.Click += self._on_apply_bulk
         self.btn_recompute.Click += self._on_recompute
         self.btn_apply_filter.Click += self._on_recompute
         self.btn_select_all.Click += self._on_select_all
@@ -213,6 +234,7 @@ class AutoFinishWindow(forms.WPFWindow):
         self.btn_cancel.Click += self._on_cancel
 
         self._update_obstacle_checkbox_state()
+        self._update_bulk_controls_state()
         self._recompute_and_render()
 
     def _current_mode(self):
@@ -222,6 +244,14 @@ class AutoFinishWindow(forms.WPFWindow):
         return MODE_VISIBLE_WALLS
 
     def _collect_settings_dict(self):
+        try:
+            c_off = float(self.tb_bulk_ceil_off.Text.strip().replace(u",", u"."))
+        except Exception:
+            c_off = self._default_ceil_off_mm
+        try:
+            f_off = float(self.tb_bulk_floor_off.Text.strip().replace(u",", u"."))
+        except Exception:
+            f_off = self._default_floor_off_mm
         return {
             "mode": self._current_mode(),
             "include_columns": bool(self.chk_columns.IsChecked),
@@ -230,15 +260,60 @@ class AutoFinishWindow(forms.WPFWindow):
             "do_floor": bool(self.chk_floor.IsChecked),
             "in_place_update": bool(self.chk_in_place.IsChecked),
             "excluded_keywords_text": self.tb_excluded.Text or u"",
-            "default_ceiling_offset_mm": self._default_ceil_off_mm,
-            "default_floor_offset_mm": self._default_floor_off_mm,
-            "default_floor_type_name": self._default_floor_type_name,
+            "default_ceiling_offset_mm": c_off,
+            "default_ceiling_type_name": self.cb_bulk_ceil.SelectedItem or self._default_ceil_type_name,
+            "default_floor_offset_mm": f_off,
+            "default_floor_type_name": self.cb_bulk_floor.SelectedItem or self._default_floor_type_name,
         }
 
     def _update_obstacle_checkbox_state(self):
         is_vis = (self._current_mode() == MODE_VISIBLE_WALLS)
         self.chk_columns.IsEnabled = is_vis
         self.chk_separators.IsEnabled = is_vis
+
+    def _update_bulk_controls_state(self):
+        do_c = bool(self.chk_ceiling.IsChecked)
+        do_f = bool(self.chk_floor.IsChecked)
+        self.cb_bulk_ceil.IsEnabled = do_c
+        self.tb_bulk_ceil_off.IsEnabled = do_c
+        self.cb_bulk_floor.IsEnabled = do_f
+        self.tb_bulk_floor_off.IsEnabled = do_f
+        self.btn_apply_bulk.IsEnabled = (do_c or do_f)
+
+    def _on_apply_bulk(self, sender, args):
+        do_c = bool(self.chk_ceiling.IsChecked)
+        do_f = bool(self.chk_floor.IsChecked)
+        sel_c = self.cb_bulk_ceil.SelectedItem
+        c_off_txt = self.tb_bulk_ceil_off.Text.strip()
+        sel_f = self.cb_bulk_floor.SelectedItem
+        f_off_txt = self.tb_bulk_floor_off.Text.strip()
+
+        if do_c:
+            if sel_c:
+                self._default_ceil_type_name = sel_c
+            try:
+                self._default_ceil_off_mm = float(c_off_txt.replace(u",", u"."))
+            except Exception:
+                pass
+        if do_f:
+            if sel_f:
+                self._default_floor_type_name = sel_f
+            try:
+                self._default_floor_off_mm = float(f_off_txt.replace(u",", u"."))
+            except Exception:
+                pass
+
+        for r in self.row_controls:
+            if do_c and r["cmb_ceil"] is not None:
+                if sel_c is not None:
+                    r["cmb_ceil"].SelectedItem = sel_c
+                if r["txt_ceil_off"] is not None:
+                    r["txt_ceil_off"].Text = c_off_txt
+            if do_f and r["cmb_floor"] is not None:
+                if sel_f is not None:
+                    r["cmb_floor"].SelectedItem = sel_f
+                if r["txt_floor_off"] is not None:
+                    r["txt_floor_off"].Text = f_off_txt
 
     def _on_mode_changed(self, sender, args):
         self._update_obstacle_checkbox_state()
@@ -248,6 +323,7 @@ class AutoFinishWindow(forms.WPFWindow):
         self._recompute_and_render()
 
     def _on_columns_toggle(self, sender, args):
+        self._update_bulk_controls_state()
         self._render_table()
 
     def _recompute_and_render(self):
@@ -426,8 +502,14 @@ class AutoFinishWindow(forms.WPFWindow):
                     cmb_ceil.Items.Insert(0, existing_c_name)
                 if existing_c_name:
                     cmb_ceil.SelectedItem = existing_c_name
-                elif cmb_ceil.Items.Count > 0:
-                    cmb_ceil.SelectedIndex = 0
+                else:
+                    default_cname = _find_default_type_name(
+                        self.ceiling_names, self._default_ceil_type_name
+                    )
+                    if default_cname is not None:
+                        cmb_ceil.SelectedItem = default_cname
+                    elif cmb_ceil.Items.Count > 0:
+                        cmb_ceil.SelectedIndex = 0
                 Grid.SetColumn(cmb_ceil, col_idx)
                 grid.Children.Add(cmb_ceil)
                 col_idx += 1

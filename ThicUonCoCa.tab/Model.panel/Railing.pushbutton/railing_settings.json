@@ -1,0 +1,8 @@
+{
+  "default_railing_type_name": "34", 
+  "include_low_windows": true, 
+  "settings_version": 2, 
+  "window_sill_max_mm": 800.0, 
+  "default_base_offset_mm": 0.0, 
+  "door_clearance_mm": 150.0
+}

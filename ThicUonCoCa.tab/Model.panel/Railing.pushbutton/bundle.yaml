@@ -1,0 +1,7 @@
+title: "Railing"
+tooltip: >-
+  Chọn Room để tự động tạo và cập nhật Railing chạy dọc mặt hoàn thiện (Finish)
+  của các tường bên trong Room (giữ nguyên Dim & Tag khi tường hoặc cửa di chuyển).
+  Cho phép chọn loại Railing Type, tránh cửa đi (mặc định cách khung 150 mm)
+  và tùy chọn tránh cửa sổ theo cao độ Sill Height tự nhập.
+context: doc-project

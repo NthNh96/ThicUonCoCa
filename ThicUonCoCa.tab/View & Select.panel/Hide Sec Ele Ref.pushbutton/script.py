@@ -1,5 +1,9 @@
 # -*- coding: utf-8 -*-
 import os
+import clr
+
+clr.AddReference("PresentationCore")
+clr.AddReference("PresentationFramework")
 
 from Autodesk.Revit.DB import (
     BuiltInCategory,
@@ -12,9 +16,9 @@ from Autodesk.Revit.DB import (
     ViewSchedule,
 )
 from Autodesk.Revit.UI import TaskDialog
+from pyrevit import forms
 from System.Windows import Visibility
 from System.Windows.Media import BrushConverter
-from pyrevit import forms
 
 
 TOOL_TITLE = u"Hide Sec/Ele/Ref"

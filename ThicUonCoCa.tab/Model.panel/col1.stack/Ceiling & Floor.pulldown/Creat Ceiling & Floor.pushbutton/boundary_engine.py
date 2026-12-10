@@ -43,8 +43,7 @@ MODE_ROOM_CORE = u"room_core"
 MODE_ROOM_CENTER = u"room_center"
 
 MODE_LABELS = [
-    (MODE_VISIBLE_WALLS, u"Tường hiển thị trong View (+ Cột & Room Separator)"),
-    (MODE_ROOM_FINISH, u"Biên Room chuẩn Revit - Mặt hoàn thiện (Finish)"),
+    (MODE_VISIBLE_WALLS, u"Mặt hoàn thiện (Finish)"),
     (MODE_ROOM_CENTER, u"Biên Room chuẩn Revit - Tim tường (Center)"),
 ]
 
