@@ -1,0 +1,7 @@
+title: "Hide Element"
+tooltip: >-
+ HH Ẩn tạm thời đối tượng đang chọn trong view hiện hành, áp dụng cho cả file Host và file Revit Link.
+  - Đối tượng Host: ẩn chính xác từng phần tử riêng lẻ (Temporary Hide Element).
+  - Đối tượng Revit Link: ẩn cộng dồn theo Family & Type bằng Temporary View Properties + View Filter tạm
+    (không làm thay đổi View Template hay cài đặt V/G gốc của view).
+  - Khôi phục bằng Reset Temporary Hide/Isolate (HR) và/hoặc Restore View Properties trên thanh View Control Bar.

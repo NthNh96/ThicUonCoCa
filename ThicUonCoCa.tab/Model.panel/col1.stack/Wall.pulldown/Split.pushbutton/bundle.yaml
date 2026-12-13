@@ -1,0 +1,8 @@
+title: "Split"
+tooltip: |
+  Click trực tiếp lên tường để Split (có con trỏ dao & đường cắt giả định như Split Elements):
+  - Hiển thị biểu tượng con dao và đường cắt ngang giả định qua tường trước khi click.
+  - Tự động tìm tường vuông góc gần vị trí click nhất giao với tường được chọn.
+  - Chia tường thành 2 đoạn và đưa cả 2 đầu mút tại vết cắt về đúng đường tim (Centerline) của tường vuông góc đó.
+  - Tự động bật Allow Join cho 2 đầu mút mới và Join Geometry với tường vuông góc.
+context: doc-project

@@ -1,0 +1,9 @@
+title: "Hide\nCategory"
+tooltip: >-
+  Ẩn tạm thời toàn bộ đối tượng cùng Category trong view hiện hành,
+  áp dụng cho cả file Host và file Revit Link bằng chế độ Temporary View Properties
+  (không làm thay đổi View Template hay cài đặt V/G gốc của view).
+  - Chọn sẵn 1 hoặc nhiều đối tượng (Host hoặc Tab-chọn trong Link) rồi bấm lệnh,
+    hoặc bấm lệnh trước rồi click trực tiếp vào đối tượng trên màn hình.
+  - Có thể bấm nhiều lần liên tiếp để ẩn cộng dồn nhiều Category.
+  - Khôi phục bằng Restore View Properties trên thanh View Control Bar.

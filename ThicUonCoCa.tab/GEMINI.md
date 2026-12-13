@@ -8,6 +8,11 @@ description: Quy tắc ngôn ngữ giao tiếp tiếng Việt cho AI Agent
 - **Tài liệu & Kế hoạch (Artifacts / Plans):** Viết toàn bộ kế hoạch triển khai, báo cáo phân tích và hướng dẫn cho người dùng bằng **tiếng Việt**.
 - **Mã nguồn & Thuật ngữ kỹ thuật:** Giữ nguyên tên biến, tên hàm, câu lệnh CLI, thông báo lỗi gốc và các thuật ngữ chuyên ngành phổ biến (ví dụ: `commit`, `branch`, `API`, `endpoint`, `props`, `state`) để đảm bảo tính chính xác.
 
+# Quy tắc Phản hồi & Công cụ
+
+- **Kết nối MCP:** Chỉ kết nối và sử dụng MCP khi người dùng yêu cầu.
+- **Định dạng trả về code:** Chỉ trả về code hoàn chỉnh, không giải thích mở đầu/kết luận.
+
 # Quy tắc Tạo File & Mã nguồn
 
 - **Không ghi tác giả (`author` / `author(s)`):** Không bao giờ thêm trường `author`, `authors`, hay `author(s)` (như `Nam lele`) vào `bundle.yaml`, `extension.json`, comment đầu file, docstring hay bất kỳ file mới nào được tạo ra.

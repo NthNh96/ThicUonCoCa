@@ -1,0 +1,11 @@
+title: "RonSlit\n2D"
+tooltip: >-
+  Quét chọn các View (Viewport) trên Sheet và tự động đặt / cập nhật family Detail Item
+  chứa tên "スリット目地" vào 2 viền ngoài khung cửa đi, cửa sổ và khung mép ngoài cùng
+  Mullion của Curtain Wall, đồng thời khóa (Lock) theo khung cửa / Mullion.
+  - Hỗ trợ đầy đủ cả đối tượng trong file Revit Host và file Revit Link (RevitLinkInstance).
+  - Điểm dưới tự động bắt theo mép trên của Wall: Sweep tại từng vị trí (mặc định Level nếu không có Sweep).
+  - Điểm trên tự động bắt theo độ cao trần (Hieght = Trần - Mép trên Sweep).
+  - Tự động xóa family dư/lỗi thời khi cửa bị xóa hoặc không khớp, cập nhật khi cửa bị move, không đặt trùng.
+  - Bỏ qua cửa nằm trên tường Basic Wall có Type Name chứa "トイレブース" hoặc "パーティション".
+context: doc-project

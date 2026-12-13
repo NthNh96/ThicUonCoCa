@@ -1,0 +1,8 @@
+title: "Dim Text"
+tooltip: >-
+  Gán nhanh nội dung chữ cho Dimension (Dimension Value, Above, Prefix, Suffix, Below) trên Revit 2024 (pyRevit 7.0).
+  - Giao diện Modeless cho phép thao tác Revit song song khi đang mở bảng tùy chọn.
+  - Chọn liên tiếp nhiều Dimension cho đến khi nhấn ESC để dừng.
+  - Hỗ trợ Dim đơn và Dim liên tục nhiều đoạn (tự nhận diện đúng đoạn vừa kích).
+  - Tự động lưu lịch sử nội dung và tùy chọn của lần sử dụng gần nhất.
+context: doc-project

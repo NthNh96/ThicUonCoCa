@@ -1,0 +1,7 @@
+title: "Isolate\nCategory"
+tooltip: >-
+  IC Chỉ hiện Category cho cả file Host và file Revit Link bằng chế độ
+  Temporary View Properties (không làm thay đổi View Template hay V/G gốc).
+  - Chọn sẵn 1 hoặc nhiều đối tượng (Host hoặc Tab-chọn trong Link) rồi bấm lệnh,
+    hoặc bấm lệnh trước rồi click trực tiếp đối tượng trên màn hình.
+  - Bấm lại lệnh khi không chọn gì (hoặc bấm Restore View Properties) để khôi phục view.

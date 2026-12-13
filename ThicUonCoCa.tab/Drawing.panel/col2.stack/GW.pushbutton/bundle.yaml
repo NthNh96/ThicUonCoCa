@@ -1,0 +1,9 @@
+title: "GW"
+tooltip: >-
+  Tự động vẽ và cập nhật đường Insulation Batting theo Core Centerline của các tường
+  có tham số "壁 GW文字" chứa chữ "G" trong View mặt bằng hiện hành
+  (hỗ trợ đồng thời cả file Revit Host và các file Revit Link hiển thị trong View).
+  - Tự động cắt dừng line ngang khung cửa (bao gồm cửa mở quay, cửa lùa ngoài và cửa lùa âm tường).
+  - Tự động cập nhật vị trí line khi tường hoặc cửa (Host/Link) thay đổi, không vẽ trùng sau nhiều lần chạy.
+  - Giữ phím Shift khi bấm để cấu hình nguồn quét (Host/Link), Insulation Width, Bulge Ratio và tên Parameter.
+context: doc-project

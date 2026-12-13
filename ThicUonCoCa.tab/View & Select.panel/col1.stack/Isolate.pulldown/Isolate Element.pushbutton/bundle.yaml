@@ -1,0 +1,7 @@
+title: "Isolate Element"
+tooltip: >-
+  HI Chỉ hiện đối tượng đang chọn trong view hiện hành, áp dụng cho cả file Host và file Revit Link.
+  - Đối tượng Host: cô lập chính xác từng phần tử riêng lẻ.
+  - Đối tượng Revit Link: cô lập theo Family & Type bằng Temporary View Properties + View Filter tạm
+    (không làm thay đổi View Template hay cài đặt V/G gốc của view).
+  - Bấm lại lệnh khi không chọn gì để khôi phục hiển thị ban đầu và tự dọn filter tạm.

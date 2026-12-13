@@ -1,0 +1,6 @@
+title: "Select\nin View"
+tooltip: >-
+  Chọn toàn bộ đối tượng cùng loại đang hiển thị trong view hiện hành
+  (giống Select All Instances -> Visible in View), hỗ trợ cả file Host và file Revit Link.
+  Chọn sẵn 1 hoặc nhiều đối tượng mẫu (kể cả Tab-chọn trong Link) rồi bấm lệnh,
+  hoặc bấm lệnh trước rồi click trực tiếp vào đối tượng trên màn hình (Host hoặc Link).
