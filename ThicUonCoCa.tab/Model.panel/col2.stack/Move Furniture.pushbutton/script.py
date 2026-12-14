@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 __title__ = "Move\nFurniture"
 __doc__ = """Tự động di chuyển các family vật dụng tới sát 1 hoặc 2 mép tường hoàn thiện gần nhất:
-- Hỗ trợ 6 category: Furniture, Plumbing Fixtures, Plumbing Equipment, Casework, Generic Models, Electrical Fixtures.
+- Hỗ trợ 9 category: Furniture, Furniture Systems, Plumbing Fixtures, Plumbing Equipment, Casework, Generic Models, Electrical Fixtures, Electrical Equipment, Mechanical Equipment.
 - Quét chọn các vật dụng trước (hoặc chọn sẵn trước khi chạy tool), sau đó chọn 1 hoặc 2 tường muốn áp sát.
 - Hỗ trợ áp sát đồng thời 2 mép tường giao góc (vuông góc hoặc góc xiên).
 - Giữ nguyên vị trí tương đối giữa các vật dụng trong cùng lượt chọn (Move as Group).
@@ -84,11 +84,14 @@ def _eid_val(eid):
 def _build_allowed_category_ids():
     bic_names = (
         "OST_Furniture",
+        "OST_FurnitureSystems",
         "OST_PlumbingFixtures",
         "OST_PlumbingEquipment",
         "OST_Casework",
         "OST_GenericModel",
         "OST_ElectricalFixtures",
+        "OST_ElectricalEquipment",
+        "OST_MechanicalEquipment",
     )
     cat_ids = set()
     for name in bic_names:

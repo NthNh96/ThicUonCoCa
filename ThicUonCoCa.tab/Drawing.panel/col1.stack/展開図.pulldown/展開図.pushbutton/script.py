@@ -2930,6 +2930,8 @@ def dim_and_tag_visible_elements(
         BuiltInCategory.OST_SpecialityEquipment,
         BuiltInCategory.OST_GenericModel,
     ]
+    if hasattr(BuiltInCategory, "OST_PlumbingEquipment"):
+        fixture_cats.append(BuiltInCategory.OST_PlumbingEquipment)
     visible_fixtures = []
     seen_fids = set()
 

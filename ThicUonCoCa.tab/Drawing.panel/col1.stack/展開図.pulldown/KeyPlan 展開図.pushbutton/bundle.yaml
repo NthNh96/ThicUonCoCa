@@ -1,0 +1,7 @@
+title: "KeyPlan\n展開図"
+tooltip: >-
+  Tự động nhận diện các Room (hỗ trợ cả Host và Revit Link) nằm trong các View Elevation trên Sheet,
+  vẽ Filled Region tô màu theo biên dạng Room và tự động gắn Room Tag (mặc định dタグ_部屋_一般 : 名前 1.5mm)
+  trên View mặt bằng KeyPlan của cùng Sheet.
+  Hỗ trợ chạy cho Sheet đang mở hoặc chạy hàng loạt nhiều Sheet và tự động cập nhật khi move Elevation.
+context: doc-project

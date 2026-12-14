@@ -1,7 +1,7 @@
 title: "Move\nFurniture"
 tooltip: |
   Tự động di chuyển vật dụng sát 1 hoặc 2 mép tường hoàn thiện gần nhất:
-  - Hỗ trợ: Furniture, Plumbing Fixtures, Plumbing Equipment, Casework, Generic Models, Electrical Fixtures.
+  - Hỗ trợ: Furniture, Furniture Systems, Plumbing Fixtures, Plumbing Equipment, Casework, Generic Models, Electrical Fixtures, Electrical Equipment, Mechanical Equipment.
   - Quét chọn nhóm vật dụng trước (hoặc chọn sẵn), sau đó chọn 1 hoặc 2 tường muốn áp sát (hỗ trợ cả tường góc vuông và góc xiên).
   - Giữ nguyên bố cục tương đối của cả nhóm vật dụng, dịch chuyển đồng loạt theo mép gần tường nhất.
   - Chạy lặp liên tục nhiều cụm, nhấn ESC để kết thúc.
