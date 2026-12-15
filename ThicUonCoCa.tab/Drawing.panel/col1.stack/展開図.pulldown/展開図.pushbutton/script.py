@@ -35,7 +35,7 @@ MULTICAT_TAG_FAMILY = u"dタグ_マルチカテゴリ"
 MULTICAT_TAG_TYPE = u"名称 1.3"
 ROOM_TAG_FAMILY = u"dタグ_部屋_仕上_リスト_2段_備考欄"
 ROOM_TAG_TYPE = u"壁床仕上2段 30mm"
-ROOM_TAG_SHEET_LEFT_PAPER_MM = 12.0  # Mép trái Room Tag cách khung sheet 12mm trên khổ giấy (3 + 9mm)
+ROOM_TAG_CROP_LEFT_PAPER_MM = 65.9   # Mép trái Room Tag cách mép trái Crop View 6,590mm ở tỉ lệ 1:100 (65.9mm × Scale)
 ROOM_TAG_LEADER_INSET_MM = 500.0     # Đầu leader ngang của Room Tag đi vào cách mép trái Crop View 500mm
 
 LINING_KEYWORD = u"ライニング"
@@ -828,50 +828,232 @@ def get_level_reference(view, level_elem):
 
 
 def adjust_level_extent_left(view, level_elem, inner_bounds, level_z):
-    if not level_elem or not is_host_el(level_elem):
-        return
     u_left_target = inner_bounds["u_left"] - paper_mm_to_ft(LEVEL_LINE_EXT_PAPER_MM, view)
     u_right_target = inner_bounds["u_right"] + paper_mm_to_ft(LEVEL_LINE_EXT_RIGHT_PAPER_MM, view)
-    p_left = point_from_uv(view, u_left_target, 0.0, 0.0)
-    p_right = point_from_uv(view, u_right_target, 0.0, 0.0)
+
+    # Xử lý toàn bộ Level của file Host đang hiển thị trong view (ưu tiên level_elem + mọi Level khác trong view)
+    target_levels = []
+    seen_lids = set()
+    if level_elem and is_host_el(level_elem):
+        target_levels.append(level_elem)
+        seen_lids.add(eid_int(level_elem.Id))
     try:
-        level_elem.SetDatumExtentType(DB.DatumEnds.End0, view, DatumExtentType.ViewSpecific)
-        level_elem.SetDatumExtentType(DB.DatumEnds.End1, view, DatumExtentType.ViewSpecific)
-        curves = level_elem.GetCurvesInView(DatumExtentType.ViewSpecific, view)
-        if curves:
-            c = curves[0]
-            pa = c.GetEndPoint(0)
-            pb = c.GetEndPoint(1)
-            ua, _, _ = view_coords(view, pa)
-            ub, _, _ = view_coords(view, pb)
-            if ua < ub:
-                new_l = safe_create_line(
-                    XYZ(p_left.X, p_left.Y, level_z),
-                    XYZ(p_right.X, p_right.Y, level_z)
-                )
-            else:
-                new_l = safe_create_line(
-                    XYZ(p_right.X, p_right.Y, level_z),
-                    XYZ(p_left.X, p_left.Y, level_z)
-                )
-            if new_l:
-                level_elem.SetCurveInView(DatumExtentType.ViewSpecific, view, new_l)
+        for lv in FilteredElementCollector(doc, view.Id).OfClass(DB.Level).ToElements():
+            lid = eid_int(lv.Id)
+            if lid not in seen_lids and not is_el_hidden_in_view(view, lv):
+                seen_lids.add(lid)
+                target_levels.append(lv)
     except Exception:
         pass
 
+    r_dir = view.RightDirection.Normalize()
+    for lv in target_levels:
+        try:
+            lv.SetDatumExtentType(DB.DatumEnds.End0, view, DatumExtentType.ViewSpecific)
+            lv.SetDatumExtentType(DB.DatumEnds.End1, view, DatumExtentType.ViewSpecific)
+            curves = lv.GetCurvesInView(DatumExtentType.ViewSpecific, view)
+            if not curves or curves.Count == 0:
+                curves = lv.GetCurvesInView(DatumExtentType.Model, view)
+            if not curves or curves.Count == 0:
+                continue
+            c = curves[0]
+            pa = c.GetEndPoint(0)
+            pb = c.GetEndPoint(1)
+            line_vec = pb - pa
+            if line_vec.GetLength() <= 1e-6:
+                continue
+            line_dir = line_vec.Normalize()
+            dir_u = line_dir.DotProduct(r_dir)
+            if abs(dir_u) <= 1e-4:
+                continue
+
+            # Trượt 2 đầu mút CHÍNH XÁC dọc theo chính đường thẳng gốc c (giữ nguyên độ sâu W & Z -> SetCurveInView không bao giờ lỗi)
+            ua, _, _ = view_coords(view, pa)
+            if dir_u > 0.0:
+                p_new0 = pa + line_dir * ((u_left_target - ua) / dir_u)
+                p_new1 = pa + line_dir * ((u_right_target - ua) / dir_u)
+            else:
+                p_new0 = pa + line_dir * ((u_right_target - ua) / dir_u)
+                p_new1 = pa + line_dir * ((u_left_target - ua) / dir_u)
+
+            new_l = safe_create_line(p_new0, p_new1)
+            if new_l:
+                lv.SetCurveInView(DatumExtentType.ViewSpecific, view, new_l)
+        except Exception:
+            pass
+
+
+def _is_view_split_segment(view):
+    """Kiểm tra view có đang bị Split Segment (đường cắt nét đứt bẻ khúc trên mặt bằng) hoặc Split Crop Region / Crop tùy chỉnh hay không."""
+    try:
+        csm = view.GetCropRegionShapeManager()
+        if csm is not None:
+            if getattr(csm, "Split", False) or getattr(csm, "ShapeSet", False):
+                return True
+            if hasattr(csm, "NumberOfSplitRegions") and csm.NumberOfSplitRegions > 1:
+                return True
+            try:
+                loops = csm.GetCropShape()
+                if loops and (loops.Count > 1 or (loops.Count == 1 and loops[0].NumberOfCurves() > 4)):
+                    return True
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    try:
+        if hasattr(view, "GetModelToProjectionTransforms"):
+            m2p = view.GetModelToProjectionTransforms()
+            if m2p is not None and m2p.Count > 1:
+                return True
+    except Exception:
+        pass
+
+    # Kiểm tra trực tiếp hình học đường cắt Viewer (OST_Viewers) trên FloorPlan (nét đứt xanh bẻ khúc Split Segment)
+    try:
+        vname = to_unicode(view.Name)
+        r_dir = view.RightDirection.Normalize()
+        v_dir = view.ViewDirection.Normalize()
+        cu0, cu1 = None, None
+        if view.CropBox:
+            cb_uv = get_bb_corners_uv(view, view.CropBox)
+            cu0, cu1 = cb_uv[0], cb_uv[1]
+        crop_w = (cu1 - cu0) if (cu0 is not None and cu1 is not None) else 0.0
+
+        gen_lvl_id = eid_int(view.GenLevel.Id) if (view.GenLevel and eid_int(view.GenLevel.Id) > 0) else -1
+        plan_views = []
+        for v in FilteredElementCollector(doc).OfClass(DB.ViewPlan).ToElements():
+            if v.IsTemplate:
+                continue
+            if v.ViewType not in (ViewType.FloorPlan, ViewType.CeilingPlan):
+                continue
+            same_lvl = 0 if (v.GenLevel and eid_int(v.GenLevel.Id) == gen_lvl_id) else 1
+            plan_views.append((same_lvl, v))
+        plan_views.sort(key=lambda item: item[0])
+
+        dep_viewer_ids = set()
+        try:
+            for did in view.GetDependentElements(DB.ElementCategoryFilter(BuiltInCategory.OST_Viewers)):
+                dep_viewer_ids.add(eid_int(did))
+        except Exception:
+            pass
+
+        def _collect_lines(geom, out_lines):
+            if not geom:
+                return
+            for obj in geom:
+                if isinstance(obj, Line):
+                    out_lines.append(obj)
+                elif isinstance(obj, DB.GeometryInstance):
+                    _collect_lines(obj.GetInstanceGeometry(), out_lines)
+
+        for _, pv in plan_views[:12]:
+            try:
+                viewers = FilteredElementCollector(doc, pv.Id).OfCategory(BuiltInCategory.OST_Viewers).ToElements()
+            except Exception:
+                continue
+            matched_ves = []
+            for ve in viewers:
+                if (eid_int(ve.Id) in dep_viewer_ids) or (to_unicode(ve.Name) == vname):
+                    matched_ves.append(ve)
+            if not matched_ves:
+                continue
+
+            opt = Options()
+            opt.ComputeReferences = False
+            opt.IncludeNonVisibleObjects = True
+            opt.View = pv
+
+            found_any_geom = False
+            for ve in matched_ves:
+                lines = []
+                try:
+                    _collect_lines(ve.get_Geometry(opt), lines)
+                except Exception:
+                    continue
+                if not lines:
+                    continue
+                found_any_geom = True
+
+                r_segs = []
+                for ln in lines:
+                    if ln.Length < mm_to_ft(20.0):
+                        continue
+                    d = ln.Direction.Normalize()
+                    mid = ln.Evaluate(0.5, True)
+                    um, _, wm = view_coords(view, mid)
+                    # Đoạn nối bẻ khúc chạy song song ViewDirection nằm BÊN TRONG lòng [cu0, cu1] -> chắc chắn có Split Segment
+                    if abs(d.DotProduct(v_dir)) > 0.9:
+                        if cu0 is not None and cu1 is not None and (cu0 + mm_to_ft(50.0)) < um < (cu1 - mm_to_ft(50.0)):
+                            return True
+                    elif abs(d.DotProduct(r_dir)) > 0.9:
+                        r_segs.append((ln.Length, wm))
+
+                # Kiểm tra có >= 2 đoạn cắt song song RightDirection ngắn hơn bề rộng crop và lệch độ sâu W
+                if crop_w > mm_to_ft(200.0) and len(r_segs) >= 2:
+                    short_ws = []
+                    for slen, sw in r_segs:
+                        if slen < crop_w * 0.92:
+                            if not any(abs(sw - ow) <= mm_to_ft(20.0) for ow in short_ws):
+                                short_ws.append(sw)
+                    if len(short_ws) >= 2:
+                        return True
+
+            if found_any_geom:
+                break
+    except Exception:
+        pass
+
+    return False
+
 
 def adjust_crop_box_top(view, inner_bounds, min_floor_z, max_ceiling_z):
-    """Chỉnh Crop View phía trên cách độ cao trần cao nhất 3.0mm × view.Scale (300mm ở tỉ lệ 1:100), đáy dưới sàn thấp nhất 150mm."""
+    """
+    Chỉnh Crop View phía trên cách độ cao trần cao nhất 3.0mm × view.Scale (300mm ở tỉ lệ 1:100), đáy dưới sàn thấp nhất 150mm.
+    Dùng CropRegionShapeManager.SetCropShape thay cho gán view.CropBox để KHÔNG BAO GIỜ duỗi thẳng đường cắt nét đứt Split Segment.
+    """
     try:
         cb = view.CropBox
         if not cb:
             return
-        t_inv = cb.Transform.Inverse
+
+        view.CropBoxActive = True
+        view.CropBoxVisible = False
+
+        csm = None
+        try:
+            csm = view.GetCropRegionShapeManager()
+        except Exception:
+            csm = None
+
+        # Nếu view đang có Split Crop Region (chia nhiều khung crop) thì giữ nguyên
+        if csm is not None:
+            if getattr(csm, "Split", False) or (hasattr(csm, "NumberOfSplitRegions") and csm.NumberOfSplitRegions > 1):
+                return
+
         v_bot_target = (min_floor_z - mm_to_ft(CROP_BOTTOM_OFFSET_MM)) - view.Origin.Z
         v_top_target = (max_ceiling_z + paper_mm_to_ft(CROP_TOP_PAPER_MM, view)) - view.Origin.Z
+        u_l = inner_bounds["u_left"]
+        u_r = inner_bounds["u_right"]
 
-        p_min_w = point_from_uv(view, inner_bounds["u_left"], v_bot_target, 0.0)
-        p_max_w = point_from_uv(view, inner_bounds["u_right"], v_top_target, 0.0)
+        # Ưu tiên dùng csm.SetCropShape(...) vì không chạm vào mặt cắt W và giữ nguyên 100% đường cắt nét đứt Split Segment
+        if csm is not None and getattr(csm, "CanHaveShape", False):
+            crop_loop = build_rect_loop(view, u_l, u_r, v_bot_target, v_top_target)
+            if crop_loop is not None:
+                try:
+                    if (not hasattr(csm, "IsCropRegionShapeValid")) or csm.IsCropRegionShapeValid(crop_loop):
+                        csm.SetCropShape(crop_loop)
+                        return
+                except Exception:
+                    pass
+
+        # Nếu phát hiện Split Segment thì tuyệt đối không gán view.CropBox (vì gán view.CropBox sẽ duỗi thẳng đường cắt)
+        if _is_view_split_segment(view):
+            return
+
+        t_inv = cb.Transform.Inverse
+        p_min_w = point_from_uv(view, u_l, v_bot_target, 0.0)
+        p_max_w = point_from_uv(view, u_r, v_top_target, 0.0)
         p_min_l = t_inv.OfPoint(p_min_w)
         p_max_l = t_inv.OfPoint(p_max_w)
 
@@ -879,9 +1061,6 @@ def adjust_crop_box_top(view, inner_bounds, min_floor_z, max_ceiling_z):
         new_crop.Transform = cb.Transform
         new_crop.Min = XYZ(min(p_min_l.X, p_max_l.X), min(p_min_l.Y, p_max_l.Y), cb.Min.Z)
         new_crop.Max = XYZ(max(p_min_l.X, p_max_l.X), max(p_min_l.Y, p_max_l.Y), cb.Max.Z)
-
-        view.CropBoxActive = True
-        view.CropBoxVisible = False
         view.CropBox = new_crop
     except Exception:
         pass
@@ -962,17 +1141,24 @@ def get_host_face_ref(el, is_bottom=True):
     return None
 
 
-def _build_piecewise_profile(raw_items, u_left, u_right, fallback_z):
+def _build_piecewise_profile(raw_items, u_left, u_right, fallback_z, prefer_highest_z=False):
     """
     Từ danh sách ứng viên (u0, u1, z, el, ref, w_score) trong [u_left, u_right],
-    xây dựng dãy đoạn liên tục không chồng chéo phủ trọn [u_left, u_right], ưu tiên ứng viên có w_score nhỏ hơn.
+    xây dựng dãy đoạn liên tục không chồng chéo phủ trọn [u_left, u_right].
+    Nếu prefer_highest_z=True (dùng cho Sàn): tại vị trí có nhiều sàn chồng lên nhau, luôn lấy mép trên của sàn cao nhất phía trên.
     Trả về list dict: [{"u0":..., "u1":..., "z":..., "el":..., "ref":...}, ...].
     """
     if not raw_items:
         return [{"u0": u_left, "u1": u_right, "z": fallback_z, "el": None, "ref": None}]
 
     tol_u = mm_to_ft(5.0)
-    tol_z = mm_to_ft(5.0)
+    tol_z = mm_to_ft(3.0) if prefer_highest_z else mm_to_ft(5.0)
+
+    def _pick_best(cands):
+        if prefer_highest_z:
+            # Ưu tiên tuyệt đối sàn có cao độ mép trên lớn nhất (sàn phía trên cùng trong chồng sàn)
+            return min(cands, key=lambda r: (-round(ft_to_mm(r["z"]), 1), r["w_score"], -(r["u1"] - r["u0"])))
+        return min(cands, key=lambda r: (r["w_score"], -(r["u1"] - r["u0"])))
 
     # Thu thập tất cả mốc u cắt đoạn bên trong [u_left, u_right]
     xs = [u_left, u_right]
@@ -988,17 +1174,17 @@ def _build_piecewise_profile(raw_items, u_left, u_right, fallback_z):
         if not uniq_xs or abs(x - uniq_xs[-1]) > tol_u:
             uniq_xs.append(x)
     if len(uniq_xs) < 2:
-        best = min(raw_items, key=lambda r: (r["w_score"], -(r["u1"] - r["u0"])))
+        best = _pick_best(raw_items)
         return [{"u0": u_left, "u1": u_right, "z": best["z"], "el": best["el"], "ref": best["ref"]}]
 
-    # Với từng khoảng con [x0, x1], chọn phần tử phủ khoảng đó có w_score nhỏ nhất
+    # Với từng khoảng con [x0, x1], chọn phần tử phủ khoảng đó
     sub_segs = []
     for i in range(len(uniq_xs) - 1):
         xa, xb = uniq_xs[i], uniq_xs[i + 1]
         xm = 0.5 * (xa + xb)
         covering = [it for it in raw_items if it["u0"] - tol_u <= xm <= it["u1"] + tol_u]
         if covering:
-            best = min(covering, key=lambda r: (r["w_score"], -(r["u1"] - r["u0"])))
+            best = _pick_best(covering)
             sub_segs.append({
                 "u0": xa, "u1": xb, "z": best["z"], "el": best["el"], "ref": best["ref"],
                 "_w_score": best["w_score"], "_el_span": (xb - xa)
@@ -1012,7 +1198,7 @@ def _build_piecewise_profile(raw_items, u_left, u_right, fallback_z):
     # Lấp các khe hở nhỏ (ví dụ vị trí tường biên / tường ngăn giữa 2 trần hoặc 2 sàn) bằng đoạn kề gần nhất
     filled = [s for s in sub_segs if s["z"] is not None]
     if not filled:
-        best = min(raw_items, key=lambda r: (r["w_score"], -(r["u1"] - r["u0"])))
+        best = _pick_best(raw_items)
         return [{"u0": u_left, "u1": u_right, "z": best["z"], "el": best["el"], "ref": best["ref"]}]
 
     for i, s in enumerate(sub_segs):
@@ -1153,10 +1339,70 @@ def get_ceiling_segments_in_room(view, level_z, left_b, right_b, elems):
     return [{"u0": u_left, "u1": u_right, "z": fallback_z, "el": None, "ref": None}]
 
 
+def extract_floor_cut_u_spans(view, floor_el, u_left_inner, u_right_inner, z_bot, z_top):
+    """
+    Cắt trực tiếp Solid 3D của sàn tại mặt cắt Elevation (w ≈ 0) để lấy chính xác các đoạn [u0, u1]
+    nơi sàn thực sự tồn tại (loại bỏ phần khoét lỗ / sàn chữ U bị BoundingBox che trùm lên sàn thấp hơn).
+    """
+    if u_right_inner <= u_left_inner + mm_to_ft(20.0):
+        return []
+    opt = make_geom_options(view, floor_el, compute_refs=False, include_non_visible=False)
+    el_tf = get_el_tf(floor_el)
+    has_tf = (el_tf is not None and not el_tf.IsIdentity)
+    solids = []
+    try:
+        geom = floor_el.get_Geometry(opt)
+        if geom:
+            for obj in geom:
+                if isinstance(obj, DB.Solid) and obj.Volume > 1e-8:
+                    solids.append(DB.SolidUtils.CreateTransformed(obj, el_tf) if has_tf else obj)
+                elif isinstance(obj, DB.GeometryInstance):
+                    for sub in obj.GetInstanceGeometry():
+                        if isinstance(sub, DB.Solid) and sub.Volume > 1e-8:
+                            solids.append(DB.SolidUtils.CreateTransformed(sub, el_tf) if has_tf else sub)
+    except Exception:
+        return []
+
+    if not solids:
+        return []
+
+    thick = z_top - z_bot
+    if thick > mm_to_ft(10.0):
+        z_probe = z_top - min(mm_to_ft(10.0), 0.35 * thick)
+    else:
+        z_probe = 0.5 * (z_bot + z_top)
+
+    sci_opts = SolidCurveIntersectionOptions()
+    for w_off_mm in (0.0, -25.0, -80.0, -150.0):
+        w_p = mm_to_ft(w_off_mm)
+        probe_line = safe_create_line(
+            point_from_uz(view, u_left_inner, z_probe, w_p),
+            point_from_uz(view, u_right_inner, z_probe, w_p)
+        )
+        if not probe_line:
+            continue
+        spans = []
+        for s in solids:
+            try:
+                res = s.IntersectWithCurve(probe_line, sci_opts)
+                if res and res.SegmentCount > 0:
+                    for k in range(res.SegmentCount):
+                        seg = res.GetCurveSegment(k)
+                        if seg and seg.Length >= mm_to_ft(20.0):
+                            ua = view_coords(view, seg.GetEndPoint(0))[0]
+                            ub = view_coords(view, seg.GetEndPoint(1))[0]
+                            spans.append((min(ua, ub), max(ua, ub)))
+            except Exception:
+                continue
+        if spans:
+            return spans
+    return []
+
+
 def get_floor_segments_in_room(view, level_z, left_b, right_b):
     """
-    Thu thập toàn bộ các đoạn cao độ mặt sàn hoàn thiện (1 hoặc nhiều bậc sàn) trong phòng [u_left, u_right].
-    Trả về list dict [{"u0", "u1", "z", "el", "ref"}, ...] sắp xếp từ trái sang phải.
+    Thu thập toàn bộ các đoạn cao độ mặt sàn hoàn thiện (1 hoặc nhiều bậc sàn / sàn chồng nhau) trong phòng [u_left, u_right].
+    Cắt trực tiếp Solid sàn tại mặt phẳng view (w ≈ 0) để bắt chính xác từng bậc giật cấp kể cả sàn khoét lỗ hình chữ U.
     """
     u_left = left_b[0]
     u_left_inner = left_b[1]
@@ -1182,37 +1428,45 @@ def get_floor_segments_in_room(view, level_z, left_b, right_b):
         if fw_min > mm_to_ft(20.0):
             continue
 
+        z_bot = point_from_uv(view, 0.0, fv_min, 0.0).Z
         z_top = point_from_uv(view, 0.0, fv_max, 0.0).Z
         # Chỉ nhận sàn thuộc tầng hiện tại (trong phạm vi ±1,500mm quanh level_z)
         if abs(z_top - level_z) > mm_to_ft(1500.0):
             continue
 
         ref_f = get_host_face_ref(f, is_bottom=False)
-        is_cut = (fw_min <= mm_to_ft(20.0) and fw_max >= -mm_to_ft(20.0))
+        is_cut = (fw_min <= mm_to_ft(20.0) and fw_max >= -mm_to_ft(200.0))
         overflow_u = max(0.0, u_left_inner - fu_min) + max(0.0, fu_max - u_right_inner)
         w_score = (
             (overflow_u * 2.0 + abs(fw_min))
             if is_cut
             else (mm_to_ft(100000.0) + overflow_u * 2.0 + min(abs(fw_min), abs(fw_max)))
         )
-        entry = {
-            "u0": max(fu_min, u_left_inner),
-            "u1": min(fu_max, u_right_inner),
-            "z": z_top,
-            "el": f,
-            "ref": ref_f,
-            "w_score": w_score,
-        }
-        if is_cut:
-            cut_items.append(entry)
-        else:
-            near_items.append(entry)
+
+        # Lấy các đoạn [u0, u1] thực sự bị cắt qua trên Solid 3D của sàn (tránh BoundingBox sàn chữ U trùm lên ô khoét)
+        u_spans = extract_floor_cut_u_spans(view, f, u_left_inner, u_right_inner, z_bot, z_top) if is_cut else []
+        if not u_spans:
+            u_spans = [(max(fu_min, u_left_inner), min(fu_max, u_right_inner))]
+
+        for su0, su1 in u_spans:
+            entry = {
+                "u0": su0,
+                "u1": su1,
+                "z": z_top,
+                "el": f,
+                "ref": ref_f,
+                "w_score": w_score,
+            }
+            if is_cut:
+                cut_items.append(entry)
+            else:
+                near_items.append(entry)
 
     use_items = cut_items if cut_items else near_items
     if not use_items:
         return [{"u0": u_left, "u1": u_right, "z": level_z, "el": None, "ref": None}]
 
-    segs = _build_piecewise_profile(use_items, u_left_inner, u_right_inner, level_z)
+    segs = _build_piecewise_profile(use_items, u_left_inner, u_right_inner, level_z, prefer_highest_z=True)
     segs[0]["u0"] = u_left
     segs[-1]["u1"] = u_right
     return segs
@@ -3805,7 +4059,7 @@ def find_room_for_elevation(view, left_b, right_b, level_z):
     return None, None, None
 
 
-def get_sheet_frame_left_u_in_view(view, offset_paper_mm=ROOM_TAG_SHEET_LEFT_PAPER_MM):
+def get_sheet_frame_left_u_in_view(view, offset_paper_mm=3.0):
     """
     Tính tọa độ U trong Elevation view tương ứng với vị trí:
     (mép trái khung sheet bên trong TitleBlock) + offset_paper_mm (VD: 3mm trên khổ giấy).
@@ -3984,37 +4238,37 @@ def place_room_tag_for_view(view, inner_bounds, left_b, right_b, level_z, max_ce
     except Exception:
         pass
 
-    # Mép trên Crop View hiện tại
+    # Mép trên Crop View và mép trái Crop View hiện tại
     target_v_top = None
+    u_crop_left = inner_bounds["u_left"]
     try:
         if view.CropBox:
-            _, _, _, target_v_top, _, _ = get_bb_corners_uv(view, view.CropBox)
+            c_u0_now, _, _, target_v_top, _, _ = get_bb_corners_uv(view, view.CropBox)
+            u_crop_left = c_u0_now
     except Exception:
         target_v_top = None
     if target_v_top is None:
         v_top_ceil = view_coords(view, XYZ(view.Origin.X, view.Origin.Y, max_ceil_z))[1]
         target_v_top = v_top_ceil + paper_mm_to_ft(CROP_TOP_PAPER_MM, view)
 
-    # Mép trái cách khung Sheet 3mm (nếu view đã đặt trên Sheet)
-    target_u_left = get_sheet_frame_left_u_in_view(view, offset_paper_mm=ROOM_TAG_SHEET_LEFT_PAPER_MM)
+    # Mép trái Room Tag cách mép trái Crop View 6,500mm ở tỉ lệ 1:100 (65.0mm × view.Scale)
+    target_u_left = u_crop_left - paper_mm_to_ft(ROOM_TAG_CROP_LEFT_PAPER_MM, view)
 
     # Nếu Annotation Crop đang bật, mở rộng lề trái để Room Tag không bị cắt mất
-    if target_u_left is not None:
-        try:
-            p_ac = view.get_Parameter(BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE)
-            if p_ac and p_ac.AsInteger() == 1 and view.CropBox:
-                c_u0 = get_bb_corners_uv(view, view.CropBox)[0]
-                if target_u_left < c_u0:
-                    need_paper = (c_u0 - target_u_left) / float(max(view.Scale, 1)) + mm_to_ft(5.0)
-                    csm = view.GetCropRegionShapeManager()
-                    if csm and csm.LeftAnnotationCropOffset < need_paper:
-                        csm.LeftAnnotationCropOffset = need_paper
-        except Exception:
-            pass
+    try:
+        p_ac = view.get_Parameter(BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE)
+        if p_ac and p_ac.AsInteger() == 1 and target_u_left < u_crop_left:
+            need_paper = (u_crop_left - target_u_left) / float(max(view.Scale, 1)) + mm_to_ft(5.0)
+            csm = view.GetCropRegionShapeManager()
+            if csm and csm.LeftAnnotationCropOffset < need_paper:
+                csm.LeftAnnotationCropOffset = need_paper
+    except Exception:
+        pass
 
     # Đo BoundingBox thực tế của RoomTag trên view và dịch chính xác tới mép trái & mép trên mục tiêu (2 lượt đảm bảo 0 sai số)
     r_dir = view.RightDirection.Normalize()
     u_dir = view.UpDirection.Normalize()
+    rt_v_mid = None
     for _ in range(2):
         try:
             doc.Regenerate()
@@ -4023,14 +4277,10 @@ def place_room_tag_for_view(view, inner_bounds, left_b, right_b, level_z, max_ce
         bb_rt = rtag.get_BoundingBox(view)
         if not bb_rt:
             break
-        rt_u0, rt_u1, _, rt_v1, _, _ = get_bb_corners_uv(view, bb_rt)
-        if target_u_left is None:
-            # Fallback khi view chưa đặt lên Sheet: đặt gọn bên trái dim CH & tên Level
-            rt_w = max(rt_u1 - rt_u0, paper_mm_to_ft(40.0, view))
-            target_u_left = inner_bounds["u_left"] - paper_mm_to_ft(22.0, view) - rt_w
-
+        rt_u0, rt_u1, rt_v0, rt_v1, _, _ = get_bb_corners_uv(view, bb_rt)
         du = target_u_left - rt_u0
         dv = target_v_top - rt_v1
+        rt_v_mid = 0.5 * (rt_v0 + rt_v1) + dv
         if abs(du) <= mm_to_ft(0.5) and abs(dv) <= mm_to_ft(0.5):
             break
         delta = r_dir * du + u_dir * dv
@@ -4046,9 +4296,14 @@ def place_room_tag_for_view(view, inner_bounds, left_b, right_b, level_z, max_ce
             except Exception:
                 break
 
-    # Bật leader nằm ngang thẳng hàng, kết thúc cách mép trái Crop View 500mm vào trong phòng
+    # Bật leader nằm ngang thẳng hàng (ngang đúng giữa thân bảng Room Tag), kết thúc cách mép trái Crop View 500mm vào trong phòng
     try:
         doc.Regenerate()
+        bb_rt_final = rtag.get_BoundingBox(view)
+        if bb_rt_final:
+            _, _, rvf0, rvf1, _, _ = get_bb_corners_uv(view, bb_rt_final)
+            rt_v_mid = 0.5 * (rvf0 + rvf1)
+
         saved_head = rtag.TagHeadPosition
         rtag.HasLeader = True
         doc.Regenerate()
@@ -4056,13 +4311,6 @@ def place_room_tag_for_view(view, inner_bounds, left_b, right_b, level_z, max_ce
         if saved_head is not None and rtag.TagHeadPosition.DistanceTo(saved_head) > mm_to_ft(0.5):
             rtag.TagHeadPosition = saved_head
             doc.Regenerate()
-
-        u_crop_left = inner_bounds["u_left"]
-        try:
-            if view.CropBox:
-                u_crop_left = get_bb_corners_uv(view, view.CropBox)[0]
-        except Exception:
-            pass
 
         u_end = u_crop_left + mm_to_ft(ROOM_TAG_LEADER_INSET_MM)
         if right_b[0] > left_b[1] + mm_to_ft(100.0):
@@ -4076,7 +4324,7 @@ def place_room_tag_for_view(view, inner_bounds, left_b, right_b, level_z, max_ce
 
         v_floor = view_coords(view, XYZ(view.Origin.X, view.Origin.Y, level_z))[1]
         v_ceil = view_coords(view, XYZ(view.Origin.X, view.Origin.Y, max_ceil_z))[1]
-        v_ldr = v_head
+        v_ldr = rt_v_mid if rt_v_mid is not None else v_head
         if v_ldr < v_floor + mm_to_ft(50.0):
             v_ldr = v_floor + mm_to_ft(50.0)
         elif v_ldr > v_ceil - mm_to_ft(50.0):

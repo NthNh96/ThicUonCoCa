@@ -1,0 +1,9 @@
+title: "Halftone"
+tooltip: >-
+  Bật hoặc tắt Halftone cho các đối tượng Furniture, Furniture Systems,
+  Plumbing Fixtures, Plumbing Equipment, Casework, Generic Models,
+  Electrical Fixtures, Electrical Equipment, Mechanical Equipment
+  và Medical Equipment trong view hiện hành.
+  Tự động áp dụng vào View Template (nếu View Template đang kiểm soát
+  V/G Overrides Model) hoặc trực tiếp vào View (nếu Template là None
+  hoặc không kiểm soát V/G Model).

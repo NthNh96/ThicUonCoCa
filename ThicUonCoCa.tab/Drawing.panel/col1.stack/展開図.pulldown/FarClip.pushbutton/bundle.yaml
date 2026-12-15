@@ -1,0 +1,9 @@
+title: "FarClip"
+tooltip: >-
+  Tự động điều chỉnh Far Clip (chiều sâu) và Crop Trái/Phải của Elevation View
+  ôm theo phạm vi Room (hỗ trợ cả Host Room và Revit Link Room), cách ranh giới
+  tường ngăn Room hoặc Room Separation Line ra ngoài 300mm.
+  - Hỗ trợ chạy trực tiếp trong View Elevation, chọn Elevation Marker / mũi tên Elevation
+    hoặc chọn Room trên mặt bằng, hoặc chọn Viewport trên Sheet.
+  - Giữ Shift + Click để thay đổi khoảng offset (mặc định 300mm).
+context: doc-project
