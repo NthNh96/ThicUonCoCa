@@ -54,26 +54,36 @@
         <!-- Options Card -->
         <Border Grid.Row="1" Style="{StaticResource CardBorder}">
             <StackPanel>
-                <!-- Row 1: Target categories & In-place update -->
+                <!-- Row 1: Target categories & Execution mode (Update vs Create Additional) -->
                 <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
                     <CheckBox x:Name="chk_ceiling"
                               Content="Vẽ / Cập nhật Trần"
                               FontWeight="SemiBold"
-                              Margin="0,0,20,0"
+                              Margin="0,0,18,0"
                               VerticalAlignment="Center"
                               IsChecked="True"/>
                     <CheckBox x:Name="chk_floor"
                               Content="Vẽ / Cập nhật Sàn"
                               FontWeight="SemiBold"
-                              Margin="0,0,24,0"
+                              Margin="0,0,18,0"
                               VerticalAlignment="Center"
                               IsChecked="True"/>
-                    <CheckBox x:Name="chk_in_place"
-                              Content="Cập nhật trực tiếp giữ nguyên ElementId (không mất Tag độ cao &amp; Dim chiều cao)"
-                              Foreground="#1D4ED8"
-                              FontWeight="SemiBold"
-                              VerticalAlignment="Center"
-                              IsChecked="True"/>
+                    <Border Width="1" Background="#D0D7DE" Margin="0,2,16,2"/>
+                    <RadioButton x:Name="rb_mode_update"
+                                 GroupName="ExecMode"
+                                 Content="Cập nhật model có sẵn (giữ Tag &amp; Dim)"
+                                 Foreground="#1D4ED8"
+                                 FontWeight="SemiBold"
+                                 Margin="0,0,18,0"
+                                 VerticalAlignment="Center"
+                                 IsChecked="True"/>
+                    <RadioButton x:Name="rb_mode_create_new"
+                                 GroupName="ExecMode"
+                                 Content="Tạo thêm mới (không ghi đè model có sẵn)"
+                                 Foreground="#B80D57"
+                                 FontWeight="SemiBold"
+                                 VerticalAlignment="Center"
+                                 IsChecked="False"/>
                 </StackPanel>
 
                 <!-- Row 1b: Bulk Type & Height Apply -->

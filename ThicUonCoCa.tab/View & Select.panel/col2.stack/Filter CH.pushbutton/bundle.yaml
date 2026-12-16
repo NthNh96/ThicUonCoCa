@@ -1,0 +1,6 @@
+title: "Filter CH"
+tooltip: >-
+  Tự động quét các độ cao trần (Ceiling) hiện có trong model, tạo hoặc cập nhật
+  View Filter theo từng cao độ (ví dụ: *CH2400, *CH2500...) với màu sắc tùy chọn,
+  và gán trực tiếp vào các View Template mặt bằng trần được lựa chọn.
+context: doc-project

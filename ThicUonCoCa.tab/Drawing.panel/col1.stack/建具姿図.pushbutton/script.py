@@ -2,6 +2,11 @@
 __title__ = "建具姿図"
 __doc__ = "Tự động tạo 2D mặt đứng cửa đi / cửa sổ / Curtain Wall (Masking Region, Dim, Tag, Line trần & khung lùa âm tường)"
 
+import io
+import json
+import os
+import tempfile
+
 import clr
 clr.AddReference("RevitAPI")
 clr.AddReference("RevitAPIUI")
@@ -32,8 +37,13 @@ WINDOW_TAG_FAMILY = u"dタグ_建具_窓"
 WINDOW_TAG_TYPE = u"STD"
 WINDOW_HOUKI_TAG_TYPE = u"法規"
 
-HOUKI_PARAM_NAME = u"建具 法"
-HOUKI_EMPTY_VALUES = set([u"", u"-", u"－", u"ー", u"—", u"–"])
+HOUKI_PARAM_KEYWORD = u"法"
+HOUKI_EXCLUDE_KEYWORDS = (u"寸法",)
+HOUKI_EMPTY_VALUES = set([u"", u"-", u"－", u"ー", u"—", u"–", u"―", u"−"])
+HOUKI_DASH_CHARS = set([u"-", u"－", u"ー", u"—", u"–", u"―", u"−", u"‐", u"‑"])
+
+NONE_TAG_LABEL = u"(Không đặt)"
+SETTINGS_FILE_NAME = "last_settings.json"
 
 POCKET_KEYWORD = u"引込"
 SLIDING_KEYWORDS = (u"引分", u"引戸", u"片引", u"ハンガー")
@@ -120,17 +130,36 @@ def get_element_name(el):
         return u""
 
 
-def get_param_string(el, param_name):
-    if el is None:
+def _read_single_param_string(p):
+    if p is None:
         return u""
     try:
+        if not p.HasValue:
+            return u""
+        if p.StorageType == StorageType.String:
+            val = p.AsString()
+            return to_unicode(val).strip() if val is not None else u""
+        vs = p.AsValueString()
+        return to_unicode(vs).strip() if vs is not None else u""
+    except Exception:
+        return u""
+
+
+def get_param_string(el, param_name):
+    if el is None or not param_name:
+        return u""
+    try:
+        params = el.GetParameters(param_name)
+        if params:
+            for p in params:
+                val = _read_single_param_string(p)
+                if val:
+                    return val
+    except Exception:
+        pass
+    try:
         p = el.LookupParameter(param_name)
-        if p and p.HasValue:
-            if p.StorageType == StorageType.String:
-                val = p.AsString()
-                return to_unicode(val).strip() if val is not None else u""
-            vs = p.AsValueString()
-            return to_unicode(vs).strip() if vs is not None else u""
+        return _read_single_param_string(p)
     except Exception:
         pass
     return u""
@@ -148,16 +177,68 @@ def get_param_double_ft(el, param_name):
     return None
 
 
+def _is_yesno_param(p):
+    try:
+        if hasattr(p.Definition, "GetDataType") and hasattr(SpecTypeId, "Boolean"):
+            return p.Definition.GetDataType() == SpecTypeId.Boolean.YesNo
+    except Exception:
+        pass
+    try:
+        return str(p.Definition.ParameterType) == "YesNo"
+    except Exception:
+        pass
+    return False
+
+
+def is_valid_houki_text(val):
+    """Kiểm tra giá trị có chứa ít nhất 1 ký tự chữ hoặc số (loại bỏ trống và dấu gạch '-')."""
+    s = to_unicode(val).strip()
+    if not s or s in HOUKI_EMPTY_VALUES:
+        return False
+    for ch in s:
+        if ch in HOUKI_DASH_CHARS or ch.isspace():
+            continue
+        if ch.isalnum():
+            return True
+    return False
+
+
 def get_houki_value(opening):
-    val = get_param_string(opening, HOUKI_PARAM_NAME)
-    if not val and hasattr(opening, "Symbol") and opening.Symbol:
-        val = get_param_string(opening.Symbol, HOUKI_PARAM_NAME)
-    return val.strip()
+    """Tìm giá trị hợp lệ (chữ hoặc số) từ bất kỳ parameter nào của cửa (Instance/Type) có tên chứa '法' (trừ '寸法')."""
+    if opening is None:
+        return u""
+    targets = [opening]
+    if hasattr(opening, "Symbol") and opening.Symbol:
+        targets.append(opening.Symbol)
+    for el in targets:
+        try:
+            for p in el.Parameters:
+                try:
+                    defn = p.Definition
+                    if defn is None:
+                        continue
+                    pname = to_unicode(defn.Name).strip()
+                    if not pname or (HOUKI_PARAM_KEYWORD not in pname):
+                        continue
+                    if any(ex in pname for ex in HOUKI_EXCLUDE_KEYWORDS):
+                        continue
+                    if p.StorageType == StorageType.String:
+                        val = _read_single_param_string(p)
+                    elif p.StorageType == StorageType.Integer and p.HasValue and not _is_yesno_param(p):
+                        val = to_unicode(p.AsInteger())
+                    else:
+                        continue
+                    if is_valid_houki_text(val):
+                        return val
+                except Exception:
+                    continue
+        except Exception:
+            continue
+    return u""
 
 
 def should_place_houki_tag(opening):
-    val = get_houki_value(opening)
-    return (len(val) > 0) and (val not in HOUKI_EMPTY_VALUES)
+    return len(get_houki_value(opening)) > 0
 
 
 # ==============================================================================
@@ -1913,7 +1994,7 @@ def process_section_view(
     x_level_left = dim_h1_x - paper_mm_to_ft(LEVEL_LEFT_PAST_DIM_PAPER_MM, view)
     adjust_level_ends_in_view(view, level, x_level_left, x_ceil_right, pt_on_view)
 
-    # 7. ĐẶT TAG CỬA ĐI / CỬA SỔ (STD + TAG 法規 NẾU PARAMETER '建具 法' CÓ GIÁ TRỊ)
+    # 7. ĐẶT TAG CỬA ĐI / CỬA SỔ (TAG CHÍNH + TAG PHỤ THEO CẤU HÌNH ĐÃ CHỌN)
     std_sym = door_tag_sym if is_door else window_tag_sym
     houki_sym = door_houki_sym if is_door else window_houki_sym
 
@@ -1958,83 +2039,365 @@ def process_section_view(
 
 
 # ==============================================================================
+# HỘP THOẠI CHỌN FAMILY TAG CỬA & PARAMETER MÃ CỬA (LƯU THEO TỪNG PROJECT)
+# ==============================================================================
+def normalize_spaces(text):
+    t = to_unicode(text).replace(u"\u3000", u" ").strip()
+    return u" ".join(t.split()).lower()
+
+
+def _get_doc_key(document):
+    if document is None:
+        return u""
+    try:
+        p = to_unicode(document.PathName).strip()
+        if p:
+            return p.lower()
+    except Exception:
+        pass
+    try:
+        t = to_unicode(document.Title).strip()
+        if t:
+            return u"title:" + t.lower()
+    except Exception:
+        pass
+    return u""
+
+
+def _get_settings_path():
+    try:
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        return os.path.join(base_dir, SETTINGS_FILE_NAME)
+    except Exception:
+        pass
+    app_dir = os.environ.get("APPDATA") or os.path.expanduser("~") or tempfile.gettempdir()
+    cfg_dir = os.path.join(app_dir, "ThicUonCoCa")
+    try:
+        if not os.path.exists(cfg_dir):
+            os.makedirs(cfg_dir)
+        return os.path.join(cfg_dir, "TateguSugatazu_Settings.json")
+    except Exception:
+        return os.path.join(tempfile.gettempdir(), "TateguSugatazu_Settings.json")
+
+
+def _get_fallback_settings_path():
+    app_dir = os.environ.get("APPDATA") or os.path.expanduser("~") or tempfile.gettempdir()
+    cfg_dir = os.path.join(app_dir, "ThicUonCoCa")
+    try:
+        if not os.path.exists(cfg_dir):
+            os.makedirs(cfg_dir)
+        return os.path.join(cfg_dir, "TateguSugatazu_Settings.json")
+    except Exception:
+        return os.path.join(tempfile.gettempdir(), "TateguSugatazu_Settings.json")
+
+
+def _read_settings_store():
+    for path in (_get_settings_path(), _get_fallback_settings_path()):
+        if not path or not os.path.exists(path):
+            continue
+        try:
+            with io.open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            continue
+    return {}
+
+
+def load_project_tag_settings():
+    store = _read_settings_store()
+    doc_key = _get_doc_key(doc)
+    projects = store.get("projects")
+    if isinstance(projects, dict) and doc_key and isinstance(projects.get(doc_key), dict):
+        return projects.get(doc_key), True
+    last_cfg = store.get("last")
+    if isinstance(last_cfg, dict):
+        return last_cfg, False
+    return {}, False
+
+
+def save_project_tag_settings(cfg):
+    store = _read_settings_store()
+    if not isinstance(store, dict):
+        store = {}
+    projects = store.get("projects")
+    if not isinstance(projects, dict):
+        projects = {}
+    doc_key = _get_doc_key(doc)
+    if doc_key:
+        projects[doc_key] = cfg
+    store["projects"] = projects
+    store["last"] = cfg
+
+    try:
+        raw = json.dumps(store, ensure_ascii=False, indent=2)
+    except Exception:
+        raw = json.dumps(store, ensure_ascii=True, indent=2)
+    if isinstance(raw, bytes) and hasattr(raw, "decode"):
+        raw = raw.decode("utf-8")
+
+    for path in (_get_settings_path(), _get_fallback_settings_path()):
+        try:
+            parent = os.path.dirname(path)
+            if parent and not os.path.exists(parent):
+                os.makedirs(parent)
+            with io.open(path, "w", encoding="utf-8") as f:
+                f.write(raw)
+            return
+        except Exception:
+            continue
+
+
+def collect_tag_symbol_choices(primary_bic):
+    """Lấy toàn bộ Family : Type Tag thuộc đúng category cửa (Door Tag hoặc Window Tag) có sẵn trong project."""
+    seen = set()
+    items = []
+    try:
+        syms = FilteredElementCollector(doc).OfCategory(primary_bic).OfClass(FamilySymbol).ToElements()
+    except Exception:
+        syms = []
+    for sym in syms:
+        try:
+            fam = to_unicode(sym.FamilyName).strip()
+            typ = to_unicode(get_element_name(sym)).strip()
+            label = u"{} : {}".format(fam, typ) if typ else fam
+            if label in seen:
+                label = u"{} (Id:{})".format(label, eid_int(sym.Id))
+            seen.add(label)
+            items.append((label, sym))
+        except Exception:
+            continue
+    items.sort(key=lambda x: x[0].lower())
+    items.append((NONE_TAG_LABEL, None))
+    return items
+
+
+def _pick_initial_tag_label(choices, saved_label, is_same_project, default_fam, default_typ, fallback_first=True):
+    labels = [c[0] for c in choices]
+    if saved_label:
+        norm_saved = to_unicode(saved_label).replace(u" :: ", u" : ")
+        if norm_saved in labels and (norm_saved != NONE_TAG_LABEL or is_same_project):
+            return norm_saved
+
+    t_fam = normalize_spaces(default_fam)
+    t_typ = normalize_spaces(default_typ)
+    fallback_fam = None
+    for lbl, sym in choices:
+        if sym is None:
+            continue
+        if normalize_spaces(sym.FamilyName) == t_fam:
+            if normalize_spaces(get_element_name(sym)) == t_typ:
+                return lbl
+            if fallback_fam is None:
+                fallback_fam = lbl
+
+    if fallback_first:
+        if fallback_fam is not None:
+            return fallback_fam
+        for lbl, sym in choices:
+            if sym is not None:
+                return lbl
+    return NONE_TAG_LABEL
+
+
+class TateguTagSettingsWindow(forms.WPFWindow):
+    def __init__(self, xaml_path, view_count, sample_openings, door_choices, win_choices, saved_cfg, is_same_project):
+        forms.WPFWindow.__init__(self, xaml_path)
+        self.confirmed = False
+        self.door_map = dict(door_choices)
+        self.win_map = dict(win_choices)
+
+        n_doors = 0
+        n_wins = 0
+        for op in sample_openings:
+            try:
+                if eid_int(op.Category.Id) == int(BuiltInCategory.OST_Doors):
+                    n_doors += 1
+                else:
+                    n_wins += 1
+            except Exception:
+                pass
+
+        self.txt_view_summary.Text = u"Sẽ xử lý {} Section View ({} cửa đi, {} cửa sổ)".format(
+            view_count, n_doors, n_wins
+        )
+
+        self._bind_tag_combo(
+            self.cb_door_tag, door_choices,
+            saved_cfg.get("door_tag"), is_same_project,
+            DOOR_TAG_FAMILY, DOOR_TAG_TYPE, fallback_first=True
+        )
+        self._bind_tag_combo(
+            self.cb_door_houki_tag, door_choices,
+            saved_cfg.get("door_houki_tag"), is_same_project,
+            DOOR_TAG_FAMILY, DOOR_HOUKI_TAG_TYPE, fallback_first=False
+        )
+        self._bind_tag_combo(
+            self.cb_window_tag, win_choices,
+            saved_cfg.get("window_tag"), is_same_project,
+            WINDOW_TAG_FAMILY, WINDOW_TAG_TYPE, fallback_first=True
+        )
+        self._bind_tag_combo(
+            self.cb_window_houki_tag, win_choices,
+            saved_cfg.get("window_houki_tag"), is_same_project,
+            WINDOW_TAG_FAMILY, WINDOW_HOUKI_TAG_TYPE, fallback_first=False
+        )
+
+    def _bind_tag_combo(self, combo, choices, saved_label, is_same_project, def_fam, def_typ, fallback_first=True):
+        combo.Items.Clear()
+        for lbl, _ in choices:
+            combo.Items.Add(lbl)
+        init_lbl = _pick_initial_tag_label(choices, saved_label, is_same_project, def_fam, def_typ, fallback_first=fallback_first)
+        combo.SelectedItem = init_lbl
+
+    def on_cancel(self, sender, args):
+        self.confirmed = False
+        self.Close()
+
+    def on_run(self, sender, args):
+        self.confirmed = True
+        self.Close()
+
+    def get_result(self):
+        d_lbl = to_unicode(self.cb_door_tag.SelectedItem) if self.cb_door_tag.SelectedItem else NONE_TAG_LABEL
+        dh_lbl = to_unicode(self.cb_door_houki_tag.SelectedItem) if self.cb_door_houki_tag.SelectedItem else NONE_TAG_LABEL
+        w_lbl = to_unicode(self.cb_window_tag.SelectedItem) if self.cb_window_tag.SelectedItem else NONE_TAG_LABEL
+        wh_lbl = to_unicode(self.cb_window_houki_tag.SelectedItem) if self.cb_window_houki_tag.SelectedItem else NONE_TAG_LABEL
+
+        return {
+            "door_label": d_lbl,
+            "door_houki_label": dh_lbl,
+            "window_label": w_lbl,
+            "window_houki_label": wh_lbl,
+            "door_sym": self.door_map.get(d_lbl),
+            "door_houki_sym": self.door_map.get(dh_lbl),
+            "window_sym": self.win_map.get(w_lbl),
+            "window_houki_sym": self.win_map.get(wh_lbl),
+        }
+
+
+def show_tag_selection_dialog(sections, sample_openings):
+    door_choices = collect_tag_symbol_choices(BuiltInCategory.OST_DoorTags)
+    win_choices = collect_tag_symbol_choices(BuiltInCategory.OST_WindowTags)
+    saved_cfg, is_same_project = load_project_tag_settings()
+
+    xaml_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.xaml")
+    if not os.path.exists(xaml_path):
+        return {
+            "door_sym": get_tag_symbol(BuiltInCategory.OST_DoorTags, DOOR_TAG_FAMILY, DOOR_TAG_TYPE),
+            "door_houki_sym": get_tag_symbol(BuiltInCategory.OST_DoorTags, DOOR_TAG_FAMILY, DOOR_HOUKI_TAG_TYPE),
+            "window_sym": get_tag_symbol(BuiltInCategory.OST_WindowTags, WINDOW_TAG_FAMILY, WINDOW_TAG_TYPE),
+            "window_houki_sym": get_tag_symbol(BuiltInCategory.OST_WindowTags, WINDOW_TAG_FAMILY, WINDOW_HOUKI_TAG_TYPE),
+        }
+
+    dlg = TateguTagSettingsWindow(
+        xaml_path, len(sections), sample_openings,
+        door_choices, win_choices,
+        saved_cfg, is_same_project
+    )
+    dlg.ShowDialog()
+    if not dlg.confirmed:
+        return None
+
+    res = dlg.get_result()
+    save_project_tag_settings({
+        "door_tag": res["door_label"],
+        "door_houki_tag": res["door_houki_label"],
+        "window_tag": res["window_label"],
+        "window_houki_tag": res["window_houki_label"],
+    })
+    return res
+
+
+# ==============================================================================
 # THỰC THI CHÍNH
 # ==============================================================================
-sections = get_selected_sections()
-if not sections:
-    forms.alert(
-        u"Vui lòng chọn ít nhất một Section View trong Project Browser hoặc chọn Viewport trên Sheet trước khi chạy tool.",
-        exitscript=True
-    )
+def main():
+    sections = get_selected_sections()
+    if not sections:
+        forms.alert(
+            u"Vui lòng chọn ít nhất một Section View trong Project Browser hoặc chọn Viewport trên Sheet trước khi chạy tool.",
+            exitscript=True
+        )
 
-ceil_line_id = get_line_style_id(CEILING_LINE_STYLE_NAME)
-mask_line_id = get_line_style_id(MASKING_LINE_STYLE_NAME)
-pocket_line_id = get_line_style_id(POCKET_LINE_STYLE_NAME)
-fallback_region_type = None if hasattr(FilledRegion, "CreateMaskingRegion") else get_existing_region_type(FILLED_REGION_FALLBACK_TYPE)
-dim_type = get_dimension_type(PREFERRED_DIM_TYPE_NAME)
-
-door_tag_sym = get_tag_symbol(BuiltInCategory.OST_DoorTags, DOOR_TAG_FAMILY, DOOR_TAG_TYPE)
-door_houki_sym = get_tag_symbol(BuiltInCategory.OST_DoorTags, DOOR_TAG_FAMILY, DOOR_HOUKI_TAG_TYPE)
-window_tag_sym = get_tag_symbol(BuiltInCategory.OST_WindowTags, WINDOW_TAG_FAMILY, WINDOW_TAG_TYPE)
-window_houki_sym = get_tag_symbol(BuiltInCategory.OST_WindowTags, WINDOW_TAG_FAMILY, WINDOW_HOUKI_TAG_TYPE)
-
-missing = []
-if not hasattr(FilledRegion, "CreateMaskingRegion") and not fallback_region_type:
-    missing.append(u"Filled Region Type: {}".format(FILLED_REGION_FALLBACK_TYPE))
-if not dim_type:
-    missing.append(u"Dimension Type: {}".format(PREFERRED_DIM_TYPE_NAME))
-if ceil_line_id == ElementId.InvalidElementId:
-    missing.append(u"Line Style: {}".format(CEILING_LINE_STYLE_NAME))
-if mask_line_id == ElementId.InvalidElementId:
-    missing.append(u"Line Style: {}".format(MASKING_LINE_STYLE_NAME))
-if pocket_line_id == ElementId.InvalidElementId:
-    missing.append(u"Line Style: {}".format(POCKET_LINE_STYLE_NAME))
-if not door_tag_sym:
-    missing.append(u"Door Tag: {} - {}".format(DOOR_TAG_FAMILY, DOOR_TAG_TYPE))
-if not door_houki_sym:
-    missing.append(u"Door Tag: {} - {}".format(DOOR_TAG_FAMILY, DOOR_HOUKI_TAG_TYPE))
-if not window_tag_sym:
-    missing.append(u"Window Tag: {} - {}".format(WINDOW_TAG_FAMILY, WINDOW_TAG_TYPE))
-if not window_houki_sym:
-    missing.append(u"Window Tag: {} - {}".format(WINDOW_TAG_FAMILY, WINDOW_HOUKI_TAG_TYPE))
-
-if missing:
-    forms.alert(u"Cảnh báo thiếu thiết lập trong Project (tool vẫn chạy phần còn lại):\n- " + u"\n- ".join(missing))
-
-success_count = 0
-errors = []
-
-with revit.Transaction("Auto 2D Section Door/Window"):
-    activated_any = False
-    for tag_sym in (door_tag_sym, door_houki_sym, window_tag_sym, window_houki_sym):
-        if tag_sym and not tag_sym.IsActive:
-            tag_sym.Activate()
-            activated_any = True
-    if activated_any:
-        doc.Regenerate()
-
+    sample_openings = []
     for sec in sections:
         try:
-            ok, reason = process_section_view(
-                sec,
-                ceil_line_id,
-                mask_line_id,
-                pocket_line_id,
-                fallback_region_type,
-                dim_type,
-                door_tag_sym,
-                door_houki_sym,
-                window_tag_sym,
-                window_houki_sym,
-            )
-            if ok:
-                success_count += 1
-            else:
-                errors.append(u"{}: {}".format(to_unicode(sec.Name), reason))
-        except Exception as e:
-            errors.append(u"{}: {}".format(to_unicode(sec.Name), to_unicode(e)))
+            op = get_target_opening(sec)
+            if op is not None:
+                sample_openings.append(op)
+        except Exception:
+            continue
 
-summary = u"Đã xử lý xong {}/{} Section View.".format(success_count, len(sections))
-if errors:
-    summary += u"\n\nChi tiết lỗi:\n" + u"\n".join(errors)
-forms.alert(summary)
+    tag_cfg = show_tag_selection_dialog(sections, sample_openings)
+    if tag_cfg is None:
+        return
+
+    ceil_line_id = get_line_style_id(CEILING_LINE_STYLE_NAME)
+    mask_line_id = get_line_style_id(MASKING_LINE_STYLE_NAME)
+    pocket_line_id = get_line_style_id(POCKET_LINE_STYLE_NAME)
+    fallback_region_type = None if hasattr(FilledRegion, "CreateMaskingRegion") else get_existing_region_type(FILLED_REGION_FALLBACK_TYPE)
+    dim_type = get_dimension_type(PREFERRED_DIM_TYPE_NAME)
+
+    door_tag_sym = tag_cfg.get("door_sym")
+    door_houki_sym = tag_cfg.get("door_houki_sym")
+    window_tag_sym = tag_cfg.get("window_sym")
+    window_houki_sym = tag_cfg.get("window_houki_sym")
+
+    missing = []
+    if not hasattr(FilledRegion, "CreateMaskingRegion") and not fallback_region_type:
+        missing.append(u"Filled Region Type: {}".format(FILLED_REGION_FALLBACK_TYPE))
+    if not dim_type:
+        missing.append(u"Dimension Type: {}".format(PREFERRED_DIM_TYPE_NAME))
+    if ceil_line_id == ElementId.InvalidElementId:
+        missing.append(u"Line Style: {}".format(CEILING_LINE_STYLE_NAME))
+    if mask_line_id == ElementId.InvalidElementId:
+        missing.append(u"Line Style: {}".format(MASKING_LINE_STYLE_NAME))
+    if pocket_line_id == ElementId.InvalidElementId:
+        missing.append(u"Line Style: {}".format(POCKET_LINE_STYLE_NAME))
+
+    if missing:
+        forms.alert(u"Cảnh báo thiếu thiết lập trong Project (tool vẫn chạy phần còn lại):\n- " + u"\n- ".join(missing))
+
+    success_count = 0
+    errors = []
+
+    with revit.Transaction("Auto 2D Section Door/Window"):
+        activated_any = False
+        for tag_sym in (door_tag_sym, door_houki_sym, window_tag_sym, window_houki_sym):
+            if tag_sym and not tag_sym.IsActive:
+                tag_sym.Activate()
+                activated_any = True
+        if activated_any:
+            doc.Regenerate()
+
+        for sec in sections:
+            try:
+                ok, reason = process_section_view(
+                    sec,
+                    ceil_line_id,
+                    mask_line_id,
+                    pocket_line_id,
+                    fallback_region_type,
+                    dim_type,
+                    door_tag_sym,
+                    door_houki_sym,
+                    window_tag_sym,
+                    window_houki_sym,
+                )
+                if ok:
+                    success_count += 1
+                else:
+                    errors.append(u"{}: {}".format(to_unicode(sec.Name), reason))
+            except Exception as e:
+                errors.append(u"{}: {}".format(to_unicode(sec.Name), to_unicode(e)))
+
+    summary = u"Đã xử lý xong {}/{} Section View.".format(success_count, len(sections))
+    if errors:
+        summary += u"\n\nChi tiết lỗi:\n" + u"\n".join(errors)
+    forms.alert(summary)
+
+
+if __name__ == "__main__":
+    main()

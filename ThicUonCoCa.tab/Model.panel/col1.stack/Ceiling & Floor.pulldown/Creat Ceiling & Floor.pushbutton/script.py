@@ -81,6 +81,8 @@ _BRUSH_WHITE = _brush(255, 255, 255)
 _BRUSH_BORDER = _brush(229, 231, 235)
 _BRUSH_STATUS_NEW_BG = _brush(219, 234, 254)
 _BRUSH_STATUS_NEW_FG = _brush(29, 78, 216)
+_BRUSH_STATUS_ADD_BG = _brush(252, 227, 238)
+_BRUSH_STATUS_ADD_FG = _brush(184, 13, 87)
 _BRUSH_STATUS_UPD_BG = _brush(254, 243, 199)
 _BRUSH_STATUS_UPD_FG = _brush(180, 83, 9)
 _BRUSH_STATUS_OK_BG = _brush(220, 252, 231)
@@ -187,7 +189,9 @@ class AutoFinishWindow(forms.WPFWindow):
         # Apply saved settings
         self.chk_ceiling.IsChecked = bool(settings.get("do_ceiling", True))
         self.chk_floor.IsChecked = bool(settings.get("do_floor", True))
-        self.chk_in_place.IsChecked = bool(settings.get("in_place_update", True))
+        use_update = bool(settings.get("in_place_update", True))
+        self.rb_mode_update.IsChecked = use_update
+        self.rb_mode_create_new.IsChecked = (not use_update)
         self.chk_columns.IsChecked = bool(settings.get("include_columns", True))
         self.chk_separators.IsChecked = bool(settings.get("include_separators", True))
         self.tb_excluded.Text = settings.get("excluded_keywords_text", u"EV, EPS, PS, AL, 階段室")
@@ -221,6 +225,8 @@ class AutoFinishWindow(forms.WPFWindow):
         self.chk_ceiling.Unchecked += self._on_columns_toggle
         self.chk_floor.Checked += self._on_columns_toggle
         self.chk_floor.Unchecked += self._on_columns_toggle
+        self.rb_mode_update.Checked += self._on_exec_mode_changed
+        self.rb_mode_create_new.Checked += self._on_exec_mode_changed
         self.cb_mode.SelectionChanged += self._on_mode_changed
         self.btn_apply_bulk.Click += self._on_apply_bulk
         self.btn_recompute.Click += self._on_recompute
@@ -235,6 +241,7 @@ class AutoFinishWindow(forms.WPFWindow):
 
         self._update_obstacle_checkbox_state()
         self._update_bulk_controls_state()
+        self._update_run_button_label()
         self._recompute_and_render()
 
     def _current_mode(self):
@@ -258,7 +265,7 @@ class AutoFinishWindow(forms.WPFWindow):
             "include_separators": bool(self.chk_separators.IsChecked),
             "do_ceiling": bool(self.chk_ceiling.IsChecked),
             "do_floor": bool(self.chk_floor.IsChecked),
-            "in_place_update": bool(self.chk_in_place.IsChecked),
+            "in_place_update": bool(self.rb_mode_update.IsChecked),
             "excluded_keywords_text": self.tb_excluded.Text or u"",
             "default_ceiling_offset_mm": c_off,
             "default_ceiling_type_name": self.cb_bulk_ceil.SelectedItem or self._default_ceil_type_name,
@@ -321,6 +328,19 @@ class AutoFinishWindow(forms.WPFWindow):
 
     def _on_recompute(self, sender, args):
         self._recompute_and_render()
+
+    def _is_create_new_mode(self):
+        return bool(self.rb_mode_create_new.IsChecked)
+
+    def _update_run_button_label(self):
+        if self._is_create_new_mode():
+            self.btn_run.Content = u"Tạo thêm mới"
+        else:
+            self.btn_run.Content = u"Tạo / Cập nhật"
+
+    def _on_exec_mode_changed(self, sender, args):
+        self._update_run_button_label()
+        self._render_table()
 
     def _on_columns_toggle(self, sender, args):
         self._update_bulk_controls_state()
@@ -406,6 +426,14 @@ class AutoFinishWindow(forms.WPFWindow):
     def _row_status(self, idx, do_c, do_f):
         c_m = self.ceil_matches.get(idx, {})
         f_m = self.floor_matches.get(idx, {})
+        c_cnt = len(c_m.get("all_matches", []))
+        f_cnt = len(f_m.get("all_matches", []))
+
+        if self._is_create_new_mode():
+            has_any = (do_c and c_cnt > 0) or (do_f and f_cnt > 0)
+            if has_any:
+                return u"Tạo thêm", _BRUSH_STATUS_ADD_BG, _BRUSH_STATUS_ADD_FG, True
+            return u"Tạo mới", _BRUSH_STATUS_NEW_BG, _BRUSH_STATUS_NEW_FG, True
 
         statuses = []
         if do_c:
@@ -423,11 +451,14 @@ class AutoFinishWindow(forms.WPFWindow):
             else:
                 statuses.append("ok")
 
+        max_cnt = max(c_cnt if do_c else 0, f_cnt if do_f else 0)
+        suffix = u" ({})".format(max_cnt) if max_cnt > 1 else u""
+
         if "update" in statuses:
-            return u"Đổi biên", _BRUSH_STATUS_UPD_BG, _BRUSH_STATUS_UPD_FG, True
+            return u"Đổi biên" + suffix, _BRUSH_STATUS_UPD_BG, _BRUSH_STATUS_UPD_FG, True
         if "new" in statuses:
             return u"Tạo mới", _BRUSH_STATUS_NEW_BG, _BRUSH_STATUS_NEW_FG, True
-        return u"Đã khớp", _BRUSH_STATUS_OK_BG, _BRUSH_STATUS_OK_FG, False
+        return u"Đã khớp" + suffix, _BRUSH_STATUS_OK_BG, _BRUSH_STATUS_OK_FG, False
 
     def _render_table(self):
         do_c = bool(self.chk_ceiling.IsChecked)
@@ -491,11 +522,17 @@ class AutoFinishWindow(forms.WPFWindow):
             cmb_floor = None
             txt_floor_off = None
 
+            is_add_mode = self._is_create_new_mode()
+            bulk_c_name = self.cb_bulk_ceil.SelectedItem or self._default_ceil_type_name
+            bulk_c_off = self.tb_bulk_ceil_off.Text.strip() or _fmt_mm(self._default_ceil_off_mm)
+            bulk_f_name = self.cb_bulk_floor.SelectedItem or self._default_floor_type_name
+            bulk_f_off = self.tb_bulk_floor_off.Text.strip() or _fmt_mm(self._default_floor_off_mm)
+
             if do_c:
                 cmb_ceil = ComboBox()
                 cmb_ceil.Height = 24
                 cmb_ceil.Margin = Thickness(0, 0, 6, 0)
-                existing_c_name = c_m["info"]["type_name"] if c_m.get("info") else None
+                existing_c_name = None if is_add_mode else (c_m["info"]["type_name"] if c_m.get("info") else None)
                 for cname in self.ceiling_names:
                     cmb_ceil.Items.Add(cname)
                 if existing_c_name and existing_c_name not in self.ceiling_names:
@@ -504,7 +541,7 @@ class AutoFinishWindow(forms.WPFWindow):
                     cmb_ceil.SelectedItem = existing_c_name
                 else:
                     default_cname = _find_default_type_name(
-                        self.ceiling_names, self._default_ceil_type_name
+                        self.ceiling_names, bulk_c_name
                     )
                     if default_cname is not None:
                         cmb_ceil.SelectedItem = default_cname
@@ -520,10 +557,10 @@ class AutoFinishWindow(forms.WPFWindow):
                 txt_ceil_off.VerticalContentAlignment = VerticalAlignment.Center
                 txt_ceil_off.Padding = Thickness(4, 0, 4, 0)
                 txt_ceil_off.Margin = Thickness(0, 0, 10, 0)
-                if c_m.get("info"):
+                if (not is_add_mode) and c_m.get("info"):
                     txt_ceil_off.Text = _fmt_mm(c_m["info"]["offset_mm"])
                 else:
-                    txt_ceil_off.Text = _fmt_mm(self._default_ceil_off_mm)
+                    txt_ceil_off.Text = bulk_c_off
                 Grid.SetColumn(txt_ceil_off, col_idx)
                 grid.Children.Add(txt_ceil_off)
                 col_idx += 1
@@ -532,7 +569,7 @@ class AutoFinishWindow(forms.WPFWindow):
                 cmb_floor = ComboBox()
                 cmb_floor.Height = 24
                 cmb_floor.Margin = Thickness(0, 0, 6, 0)
-                existing_f_name = f_m["info"]["type_name"] if f_m.get("info") else None
+                existing_f_name = None if is_add_mode else (f_m["info"]["type_name"] if f_m.get("info") else None)
                 for fname in self.floor_names:
                     cmb_floor.Items.Add(fname)
                 if existing_f_name and existing_f_name not in self.floor_names:
@@ -541,7 +578,7 @@ class AutoFinishWindow(forms.WPFWindow):
                     cmb_floor.SelectedItem = existing_f_name
                 else:
                     default_fname = _find_default_type_name(
-                        self.floor_names, self._default_floor_type_name
+                        self.floor_names, bulk_f_name
                     )
                     if default_fname is not None:
                         cmb_floor.SelectedItem = default_fname
@@ -556,10 +593,10 @@ class AutoFinishWindow(forms.WPFWindow):
                 txt_floor_off.HorizontalContentAlignment = HorizontalAlignment.Right
                 txt_floor_off.VerticalContentAlignment = VerticalAlignment.Center
                 txt_floor_off.Padding = Thickness(4, 0, 4, 0)
-                if f_m.get("info"):
+                if (not is_add_mode) and f_m.get("info"):
                     txt_floor_off.Text = _fmt_mm(f_m["info"]["offset_mm"])
                 else:
-                    txt_floor_off.Text = _fmt_mm(self._default_floor_off_mm)
+                    txt_floor_off.Text = bulk_f_off
                 Grid.SetColumn(txt_floor_off, col_idx)
                 grid.Children.Add(txt_floor_off)
                 col_idx += 1
@@ -582,9 +619,14 @@ class AutoFinishWindow(forms.WPFWindow):
 
     def _update_summary(self, sender=None, args=None):
         checked = [r for r in self.row_controls if bool(r["chk_row"].IsChecked)]
+        if self._is_create_new_mode():
+            self.txt_summary.Text = u"Chế độ Tạo thêm mới  |  Đã chọn: {}/{} vùng (không ghi đè model có sẵn)".format(
+                len(checked), len(self.row_controls)
+            )
+            return
         n_new = sum(1 for r in checked if r["status_text"] == u"Tạo mới")
-        n_upd = sum(1 for r in checked if r["status_text"] == u"Đổi biên")
-        n_ok = sum(1 for r in checked if r["status_text"] == u"Đã khớp")
+        n_upd = sum(1 for r in checked if r["status_text"].startswith(u"Đổi biên"))
+        n_ok = sum(1 for r in checked if r["status_text"].startswith(u"Đã khớp"))
         self.txt_summary.Text = u"Đã chọn: {}/{} vùng  |  Tạo mới: {}  •  Cập nhật biên: {}  •  Đã khớp: {}".format(
             len(checked), len(self.row_controls), n_new, n_upd, n_ok
         )
@@ -636,7 +678,7 @@ class AutoFinishWindow(forms.WPFWindow):
     def _on_run(self, sender, args):
         do_c = bool(self.chk_ceiling.IsChecked)
         do_f = bool(self.chk_floor.IsChecked)
-        in_place = bool(self.chk_in_place.IsChecked)
+        in_place = bool(self.rb_mode_update.IsChecked)
 
         if not do_c and not do_f:
             MessageBox.Show(u"Hãy tích chọn ít nhất 1 ô: Vẽ/Cập nhật Trần hoặc Sàn.", u"Thiếu lựa chọn")
@@ -660,20 +702,33 @@ class AutoFinishWindow(forms.WPFWindow):
                     MessageBox.Show(u"Cao độ Trần của '{}' phải là số (mm).".format(reg.label), u"Lỗi nhập liệu")
                     return
                 c_type_id = self._resolve_type_id(
-                    r["cmb_ceil"].SelectedItem, self.ceiling_map, c_m.get("elem")
+                    r["cmb_ceil"].SelectedItem, self.ceiling_map, c_m.get("elem") if in_place else None
                 )
                 if c_type_id is None:
                     MessageBox.Show(u"Dự án chưa có Ceiling Type hợp lệ.", u"Thiếu Type")
                     return
-                tasks.append({
-                    "kind": KIND_CEILING,
-                    "region": reg,
-                    "existing_elem": c_m.get("elem"),
-                    "needs_sketch_update": bool(c_m.get("needs_sketch_update", True)),
-                    "type_id": c_type_id,
-                    "offset_mm": c_off,
-                    "in_place_update": in_place,
-                })
+                if in_place and c_m.get("all_matches"):
+                    # Update primary element (Sketch + Type + Offset) and sync Sketch of any extra layers
+                    for m_i, m_item in enumerate(c_m["all_matches"]):
+                        tasks.append({
+                            "kind": KIND_CEILING,
+                            "region": reg,
+                            "existing_elem": m_item["elem"],
+                            "needs_sketch_update": bool(m_item["needs_sketch_update"]),
+                            "type_id": c_type_id if m_i == 0 else None,
+                            "offset_mm": c_off if m_i == 0 else None,
+                            "in_place_update": True,
+                        })
+                else:
+                    tasks.append({
+                        "kind": KIND_CEILING,
+                        "region": reg,
+                        "existing_elem": None,
+                        "needs_sketch_update": True,
+                        "type_id": c_type_id,
+                        "offset_mm": c_off,
+                        "in_place_update": False,
+                    })
 
             if do_f:
                 f_m = self.floor_matches.get(idx, {})
@@ -683,20 +738,32 @@ class AutoFinishWindow(forms.WPFWindow):
                     MessageBox.Show(u"Cao độ Sàn của '{}' phải là số (mm).".format(reg.label), u"Lỗi nhập liệu")
                     return
                 f_type_id = self._resolve_type_id(
-                    r["cmb_floor"].SelectedItem, self.floor_map, f_m.get("elem")
+                    r["cmb_floor"].SelectedItem, self.floor_map, f_m.get("elem") if in_place else None
                 )
                 if f_type_id is None:
                     MessageBox.Show(u"Dự án chưa có Floor Type hợp lệ.", u"Thiếu Type")
                     return
-                tasks.append({
-                    "kind": KIND_FLOOR,
-                    "region": reg,
-                    "existing_elem": f_m.get("elem"),
-                    "needs_sketch_update": bool(f_m.get("needs_sketch_update", True)),
-                    "type_id": f_type_id,
-                    "offset_mm": f_off,
-                    "in_place_update": in_place,
-                })
+                if in_place and f_m.get("all_matches"):
+                    for m_i, m_item in enumerate(f_m["all_matches"]):
+                        tasks.append({
+                            "kind": KIND_FLOOR,
+                            "region": reg,
+                            "existing_elem": m_item["elem"],
+                            "needs_sketch_update": bool(m_item["needs_sketch_update"]),
+                            "type_id": f_type_id if m_i == 0 else None,
+                            "offset_mm": f_off if m_i == 0 else None,
+                            "in_place_update": True,
+                        })
+                else:
+                    tasks.append({
+                        "kind": KIND_FLOOR,
+                        "region": reg,
+                        "existing_elem": None,
+                        "needs_sketch_update": True,
+                        "type_id": f_type_id,
+                        "offset_mm": f_off,
+                        "in_place_update": False,
+                    })
 
         save_settings(self._collect_settings_dict())
         self.result_tasks = tasks

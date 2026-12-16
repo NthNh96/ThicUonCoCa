@@ -368,12 +368,11 @@ def match_regions_to_existing(doc, regions, elem_kind):
     results = {}
     claimed_elem_ids = set()
 
-    # Pass 1: ExtensibleStorage RoomUniqueId match
+    # Pass 1: ExtensibleStorage RoomUniqueId match (collect ALL linked layers per region)
     for idx, reg in enumerate(regions):
         reg_uid_set = set(reg.room_unique_ids)
         reg_lvl_val = get_id_val(reg.level_id)
-        best_item = None
-        best_score = -1
+        linked_matches = []
         for item in candidates:
             if item["id_val"] in claimed_elem_ids:
                 continue
@@ -386,18 +385,26 @@ def match_regions_to_existing(doc, regions, elem_kind):
                 continue
             overlap_uids = reg_uid_set.intersection(set(link["room_uids"]))
             if overlap_uids:
-                score = len(overlap_uids)
-                if score > best_score:
-                    best_score = score
-                    best_item = item
-        if best_item is not None:
-            claimed_elem_ids.add(best_item["id_val"])
-            needs_upd = not loops_almost_equal(best_item["all_polys"], reg.all_polys, tol_mm=2.0)
+                linked_matches.append((len(overlap_uids), item))
+        if linked_matches:
+            linked_matches.sort(key=lambda x: (-x[0], -x[1]["offset_mm"], x[1]["id_val"]))
+            all_m = []
+            for _, it in linked_matches:
+                claimed_elem_ids.add(it["id_val"])
+                nu = not loops_almost_equal(it["all_polys"], reg.all_polys, tol_mm=2.0)
+                all_m.append({
+                    "elem": it["elem"],
+                    "info": it,
+                    "needs_sketch_update": nu,
+                })
+            primary = all_m[0]
+            any_needs_upd = any(m["needs_sketch_update"] for m in all_m)
             results[idx] = {
-                "elem": best_item["elem"],
-                "info": best_item,
+                "elem": primary["elem"],
+                "info": primary["info"],
                 "match_type": u"linked",
-                "needs_sketch_update": needs_upd,
+                "needs_sketch_update": any_needs_upd,
+                "all_matches": all_m,
             }
 
     # Pass 2: Geometric match for pre-drawn (unlinked) elements
@@ -453,6 +460,11 @@ def match_regions_to_existing(doc, regions, elem_kind):
                 "info": best_item,
                 "match_type": u"geom",
                 "needs_sketch_update": needs_upd,
+                "all_matches": [{
+                    "elem": best_item["elem"],
+                    "info": best_item,
+                    "needs_sketch_update": needs_upd,
+                }],
             }
         else:
             results[idx] = {
@@ -460,6 +472,7 @@ def match_regions_to_existing(doc, regions, elem_kind):
                 "info": None,
                 "match_type": u"new",
                 "needs_sketch_update": True,
+                "all_matches": [],
             }
 
     return results

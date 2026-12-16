@@ -2,6 +2,9 @@
 __title__ = "展開図"
 __doc__ = "Tự động triển khai 2D Elevation phòng cho cả file Revit Host và Revit Link (Masking Region 0-3, Core Centerline, Dim cửa/Railing/ライニング, Tag cửa & Multi-Category)"
 
+import io
+import json
+import os
 import re
 from System.Collections.Generic import List
 from pyrevit import revit, DB, forms, script
@@ -37,6 +40,8 @@ ROOM_TAG_FAMILY = u"dタグ_部屋_仕上_リスト_2段_備考欄"
 ROOM_TAG_TYPE = u"壁床仕上2段 30mm"
 ROOM_TAG_CROP_LEFT_PAPER_MM = 65.9   # Mép trái Room Tag cách mép trái Crop View 6,590mm ở tỉ lệ 1:100 (65.9mm × Scale)
 ROOM_TAG_LEADER_INSET_MM = 500.0     # Đầu leader ngang của Room Tag đi vào cách mép trái Crop View 500mm
+NONE_TAG_LABEL = u"(Không đặt)"
+SETTINGS_FILE_NAME = "last_settings.json"
 
 LINING_KEYWORD = u"ライニング"
 MULTICAT_NAME_PARAM = u"仕様 名称"
@@ -643,15 +648,6 @@ def get_curtain_wall_host(el):
     except Exception:
         pass
     return None
-
-
-def has_valid_opening_type_code(opening):
-    """Chỉ nhận cửa đi / cửa sổ thực (có mã 建具 種類 như SD, AW...), bỏ qua tấm kính FIX trống."""
-    sym = opening.Symbol if hasattr(opening, "Symbol") else None
-    code = get_param_str(opening, u"建具 種類") or get_param_str(sym, u"建具 種類")
-    if code and code not in (u"-", u"－"):
-        return True
-    return False
 
 
 def disable_dimension_leader(dim):
@@ -2051,8 +2047,8 @@ def create_outer_wall_centerlines(view, left_el, left_b, right_el, right_b, oute
 # ==============================================================================
 def collect_occluder_wall_solids(view):
     """
-    Thu thập danh sách (wall_uid, solids, bb_uvw, is_curtain) của các tường trong view (cả Host & Link) để kiểm tra che khuất:
-      - Tường đặc: kiểm tra giao cắt chính xác bằng Solid.IntersectWithCurve (xuyên qua được ô cửa mở).
+    Thu thập danh sách (uid, solids, bb_uvw, is_plane) của tường, Part, cột trong view (cả Host & Link) để kiểm tra che khuất:
+      - Tường đặc / Part / Cột: kiểm tra giao cắt chính xác bằng Solid.IntersectWithCurve (xuyên qua được ô cửa mở).
       - Curtain Wall: dùng làm mặt chắn phòng (ngăn không tag/dim cửa ở phòng kế bên phía sau vách kính).
     """
     occluders = []
@@ -2087,25 +2083,56 @@ def collect_occluder_wall_solids(view):
                     occluders.append((w_uid, [], uvw, True))
             continue
 
-        opt = make_geom_options(view, w, compute_refs=False, include_non_visible=False)
         solids = []
-        try:
-            geom = w.get_Geometry(opt)
-            if geom:
-                for obj in geom:
-                    if isinstance(obj, DB.Solid) and obj.Volume > 1e-6:
-                        s_add = DB.SolidUtils.CreateTransformed(obj, el_tf) if has_tf else obj
-                        solids.append(s_add)
-                    elif isinstance(obj, DB.GeometryInstance):
-                        for sub in obj.GetInstanceGeometry():
-                            if isinstance(sub, DB.Solid) and sub.Volume > 1e-6:
-                                s_add = DB.SolidUtils.CreateTransformed(sub, el_tf) if has_tf else sub
-                                solids.append(s_add)
-        except Exception:
-            pass
+        for force_fine in (False, True):
+            opt = make_geom_options(view, w, compute_refs=False, include_non_visible=False, force_fine=force_fine)
+            try:
+                geom = w.get_Geometry(opt)
+                if geom:
+                    for obj in geom:
+                        if isinstance(obj, DB.Solid) and obj.Volume > 1e-6:
+                            s_add = DB.SolidUtils.CreateTransformed(obj, el_tf) if has_tf else obj
+                            solids.append(s_add)
+                        elif isinstance(obj, DB.GeometryInstance):
+                            for sub in obj.GetInstanceGeometry():
+                                if isinstance(sub, DB.Solid) and sub.Volume > 1e-6:
+                                    s_add = DB.SolidUtils.CreateTransformed(sub, el_tf) if has_tf else sub
+                                    solids.append(s_add)
+            except Exception:
+                pass
+            if solids:
+                break
 
         if solids:
             occluders.append((w_uid, solids, uvw, False))
+
+    # Bổ sung Part & Cột (trường hợp tường chia Parts hoặc cột chắn tầm nhìn ở Hình 3)
+    for extra_bic in (BuiltInCategory.OST_Parts, BuiltInCategory.OST_Columns, BuiltInCategory.OST_StructuralColumns):
+        for el in collect_cat_in_view(view, extra_bic):
+            if is_el_hidden_in_view(view, el):
+                continue
+            uvw = get_el_bb_uv(view, el, prefer_view=False)
+            if not uvw or uvw[4] > mm_to_ft(20.0):
+                continue
+            el_tf = get_el_tf(el)
+            has_tf = (el_tf is not None and not el_tf.IsIdentity)
+            solids = []
+            opt = make_geom_options(view, el, compute_refs=False, include_non_visible=False)
+            try:
+                geom = el.get_Geometry(opt)
+                if geom:
+                    for obj in geom:
+                        if isinstance(obj, DB.Solid) and obj.Volume > 1e-6:
+                            solids.append(DB.SolidUtils.CreateTransformed(obj, el_tf) if has_tf else obj)
+                        elif isinstance(obj, DB.GeometryInstance):
+                            for sub in obj.GetInstanceGeometry():
+                                if isinstance(sub, DB.Solid) and sub.Volume > 1e-6:
+                                    solids.append(DB.SolidUtils.CreateTransformed(sub, el_tf) if has_tf else sub)
+            except Exception:
+                pass
+            if solids:
+                occluders.append((el_uid(el), solids, uvw, False))
+
     return occluders
 
 
@@ -2315,11 +2342,46 @@ def get_element_visible_solid_box(view, el):
     return u0, u1, z0, z1, w0, w1
 
 
-def is_railing_clearly_visible(view, rail_el, inner_bounds, left_b, right_b, level_z, ceiling_z, occluders):
+def is_point_in_other_room(pt_world, elev_room_info):
+    """Trả về True nếu điểm 3D nằm trong một Room KHÁC với Room của view hiện tại (tức nằm sau tường/cửa ở phòng kế bên)."""
+    if not elev_room_info:
+        return False
+    elev_rm, elev_ctx, view_phase = elev_room_info
+    if elev_rm is None:
+        return False
+    elev_rid = eid_int(elev_rm.Id)
+    try:
+        if elev_ctx is not None:
+            pt_l = elev_ctx["inv_tf"].OfPoint(pt_world)
+            rm = elev_ctx["link_doc"].GetRoomAtPoint(pt_l)
+            if rm is not None and getattr(rm, "Area", 0.0) > 1e-6 and eid_int(rm.Id) != elev_rid:
+                return True
+        else:
+            rm = None
+            if view_phase is not None:
+                try:
+                    rm = doc.GetRoomAtPoint(pt_world, view_phase)
+                except Exception:
+                    rm = None
+            if rm is None:
+                try:
+                    rm = doc.GetRoomAtPoint(pt_world)
+                except Exception:
+                    rm = None
+            if rm is not None and getattr(rm, "Area", 0.0) > 1e-6 and eid_int(rm.Id) != elev_rid:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def is_railing_clearly_visible(
+    view, rail_el, inner_bounds, left_b, right_b, level_z, ceiling_z, occluders, elev_room_info=None
+):
     """
-    Kiểm tra Railing (tay vịn, cả Host & Link) có hiển thị rõ trong phòng hay nằm sau tường phòng kế bên.
-    Lấy mẫu điểm trực tiếp trên GetPath() của Railing trong phạm vi lòng phòng [u_left_inner, u_right_inner]
-    và bắn tia 3D tới đúng điểm đó -> trả về (True, visible_box) hoặc (False, None).
+    Kiểm tra Railing (tay vịn, cả Host & Link) có hiển thị rõ trong phòng hay nằm sau tường/cửa phòng kế bên.
+    Lấy mẫu điểm trực tiếp trên GetPath() của Railing trong phạm vi lòng phòng [u_left_inner, u_right_inner],
+    kiểm tra Room sở hữu và bắn tia 3D tới đúng điểm đó -> trả về (True, visible_box) hoặc (False, None).
     """
     uvw = get_el_bb_uv(view, rail_el, prefer_view=True)
     if not uvw:
@@ -2345,16 +2407,23 @@ def is_railing_clearly_visible(view, rail_el, inner_bounds, left_b, right_b, lev
     runs = []
 
     def _pt_is_visible(uu, ww):
-        if ww >= -mm_to_ft(20.0):
+        pt_real = point_from_uz(view, uu, z_mid, ww)
+        if is_point_in_other_room(pt_real, elev_room_info):
+            return False
+        if ww >= -mm_to_ft(8.0):
             return True
-        p_cam = point_from_uz(view, uu, z_mid, -mm_to_ft(5.0))
+        p_cam = point_from_uz(view, uu, z_mid, -mm_to_ft(2.0))
         p_tgt = point_from_uz(view, uu, z_mid, ww + mm_to_ft(5.0))
         return not is_ray_blocked_by_walls(view, p_cam, p_tgt, occluders, ignore_ids)
 
+    has_path = False
     try:
         path = rail_el.GetPath() if hasattr(rail_el, "GetPath") else None
         if path:
-            for crv in path:
+            path_curves = list(path)
+            if path_curves:
+                has_path = True
+            for crv in path_curves:
                 clen = crv.Length
                 n_steps = max(3, min(40, int(ft_to_mm(clen) / 150.0) + 2))
                 cur_us = []
@@ -2384,12 +2453,16 @@ def is_railing_clearly_visible(view, rail_el, inner_bounds, left_b, right_b, lev
         pass
 
     if not runs:
-        # Fallback nếu không có GetPath
+        # Nếu Railing đã có GetPath nhưng toàn bộ các điểm trên đường dẫn đều bị che/ngoài phòng -> loại bỏ ngay, KHÔNG fallback theo BoundingBox!
+        if has_path:
+            return False, None
         cu0 = max(u0, u_left_inner)
         cu1 = min(u1, u_right_inner)
         if (cu1 - cu0) < mm_to_ft(30.0):
             return False, None
-        w_test = min(w1, -mm_to_ft(15.0))
+        w_test = 0.5 * (w0 + w1)
+        if w_test >= -mm_to_ft(5.0):
+            return False, None
         u_mid_fb = 0.5 * (cu0 + cu1)
         if not _pt_is_visible(u_mid_fb, w_test):
             return False, None
@@ -2521,7 +2594,7 @@ def is_ray_blocked_by_walls(view, pt_start, pt_end, occluders, ignore_wall_ids):
                 if res and res.SegmentCount > 0:
                     for i in range(res.SegmentCount):
                         seg = res.GetCurveSegment(i)
-                        if seg and seg.Length > mm_to_ft(15.0):
+                        if seg and seg.Length > mm_to_ft(3.0):
                             return True
             except Exception:
                 continue
@@ -2529,13 +2602,14 @@ def is_ray_blocked_by_walls(view, pt_start, pt_end, occluders, ignore_wall_ids):
 
 
 def is_element_clearly_visible(
-    view, el, inner_bounds, level_z, ceiling_z, occluders, left_el, right_el, allow_side_cut=True
+    view, el, inner_bounds, level_z, ceiling_z, occluders, left_el, right_el,
+    allow_side_cut=True, elev_room_info=None
 ):
     """
-    Kiểm tra đối tượng có hiển thị rõ ràng bằng mắt thường trong phạm vi phòng hay bị tường che khuất.
+    Kiểm tra đối tượng có hiển thị rõ ràng bằng mắt thường trong phạm vi phòng hay bị tường/cửa che khuất.
     Trả về (True, box_tuple, side_flag) hoặc (False, None, None).
     side_flag: 'left', 'right', hoặc 'front'.
-    allow_side_cut: True cho Cửa đi/Cửa sổ (kiểm tra cắt ngang tường biên w=0); False cho vật dụng nội thất.
+    allow_side_cut: True cho Cửa đi/Cửa sổ (kiểm tra cắt ngang tường biên w=0 & loại bỏ cửa quay ngang bên trong); False cho vật dụng nội thất.
     """
     box = get_element_visible_solid_box(view, el)
     if not box:
@@ -2553,10 +2627,12 @@ def is_element_clearly_visible(
 
     # Kiểm tra xem có phải cửa gắn trên tường cắt bên trái / bên phải không
     el_ctx = get_el_ctx(el)
+    host_wall = None
     host_uid = (-1, -1)
     try:
         if hasattr(el, "Host") and el.Host:
             register_el_ctx(el.Host, el_ctx)
+            host_wall = el.Host
             host_uid = el_uid(el.Host)
     except Exception:
         pass
@@ -2583,11 +2659,24 @@ def is_element_clearly_visible(
     if side_flag == "front":
         if (cu1 - cu0) < mm_to_ft(40.0) or (cz1 - cz0) < mm_to_ft(40.0):
             return False, None, None
+        # Với cửa đi/cửa sổ mặt chính: loại bỏ cửa gắn trên tường vuông góc mặt chiếu nằm bên trong phòng (nhìn ngang mép / bị khuất — Hình 1, 2)
+        if allow_side_cut:
+            try:
+                if isinstance(host_wall, DB.Wall) and isinstance(host_wall.Location, DB.LocationCurve) and isinstance(host_wall.Location.Curve, DB.Line):
+                    h_tf = get_el_tf(host_wall)
+                    hd = host_wall.Location.Curve.Direction
+                    hd = h_tf.OfVector(hd).Normalize() if (h_tf and not h_tf.IsIdentity) else hd.Normalize()
+                    if abs(hd.DotProduct(view.RightDirection.Normalize())) < 0.7:
+                        return False, None, None
+            except Exception:
+                pass
+            if (w1 - w0) > (u1 - u0) * 1.4 and (u1 - u0) < mm_to_ft(450.0):
+                return False, None, None
     else:
         if (cz1 - cz0) < mm_to_ft(200.0):
             return False, None, None
 
-    ignore_ids = set()
+    ignore_ids = set([el_uid(el)])
     if host_uid[1] > 0:
         ignore_ids.add(host_uid)
     if side_flag == "left" and left_uid[1] > 0:
@@ -2609,9 +2698,21 @@ def is_element_clearly_visible(
         return True, box, side_flag
 
     # Đối tượng mặt chính (cửa trên tường đối diện hoặc vật dụng trong phòng)
-    w_front = min(w1, -mm_to_ft(15.0))
-    if w_front >= -mm_to_ft(10.0):
-        # Đối tượng cắt ngang mặt phẳng view (như bồn cầu / ライニング nằm sát camera) -> luôn thấy
+    # Với cửa gắn trên tường mặt chính: dùng mặt trước của tường Host (tránh cánh mở / đường cung nhô ra phía trước vượt tường chắn)
+    w_target = min(w1, -mm_to_ft(15.0))
+    if allow_side_cut and isinstance(host_wall, DB.Wall):
+        try:
+            huvw = get_el_bb_uv(view, host_wall, prefer_view=False)
+            if huvw and huvw[5] < -mm_to_ft(15.0):
+                w_target = min(w_target, huvw[5])
+        except Exception:
+            pass
+
+    if (not allow_side_cut) and w_target >= -mm_to_ft(10.0):
+        # Đối tượng cắt ngang mặt phẳng view (như bồn cầu / ライニング nằm sát camera) -> kiểm tra không thuộc phòng khác
+        pt_chk = point_from_uz(view, 0.5 * (cu0 + cu1), 0.5 * (cz0 + cz1), min(w0, -mm_to_ft(20.0)))
+        if is_point_in_other_room(pt_chk, elev_room_info):
+            return False, None, None
         return True, box, side_flag
 
     u_fracs = (0.2, 0.5, 0.8) if (cu1 - cu0) > mm_to_ft(200.0) else (0.5,)
@@ -2623,12 +2724,19 @@ def is_element_clearly_visible(
         for zf in z_fracs:
             zs = cz0 + (cz1 - cz0) * zf
             total_rays += 1
+            if not allow_side_cut:
+                pt_obj = point_from_uz(view, us, zs, 0.5 * (w0 + w1))
+                if is_point_in_other_room(pt_obj, elev_room_info):
+                    continue
             p_cam = point_from_uz(view, us, zs, -mm_to_ft(5.0))
-            p_tgt = point_from_uz(view, us, zs, w_front + mm_to_ft(15.0))
+            p_tgt = point_from_uz(view, us, zs, w_target + mm_to_ft(10.0))
             if not is_ray_blocked_by_walls(view, p_cam, p_tgt, occluders, ignore_ids):
                 clear_hits += 1
 
-    min_needed = 2 if total_rays >= 6 else 1
+    if allow_side_cut:
+        min_needed = max(1, (total_rays + 1) // 2) if total_rays >= 4 else 1
+    else:
+        min_needed = 2 if total_rays >= 6 else 1
     return (clear_hits >= min_needed), box, side_flag
 
 
@@ -3175,7 +3283,11 @@ def dim_and_tag_visible_elements(
             c_ref = resolved_ceil_ref
         return seg["z"], c_ref
 
-    # 1. THU THẬP TRƯỚC VẬT DỤNG & RAILING THẤY RÕ TRONG PHÒNG (ray-cast 3D: bị che bởi Tường HOẶC Cửa đều loại bỏ — Hình 6)
+    # Xác định Room hiện tại của Elevation (dùng để loại bỏ vật dụng/tay vịn nằm ở phòng khác phía sau tường hoặc cửa — Hình 3)
+    elev_rm, elev_rm_ctx, _ = find_room_for_elevation(view, left_b, right_b, level_z)
+    elev_room_info = (elev_rm, elev_rm_ctx, _get_view_phase(view)) if elev_rm is not None else None
+
+    # 1. THU THẬP TRƯỚC VẬT DỤNG & RAILING THẤY RÕ TRONG PHÒNG (ray-cast 3D + kiểm tra Room: bị che bởi Tường/Part/Cột HOẶC Cửa đều loại bỏ)
     fixture_occluders = list(occluders) + collect_opening_occluders(view)
     fixture_cats = [
         BuiltInCategory.OST_PlumbingFixtures,
@@ -3197,20 +3309,21 @@ def dim_and_tag_visible_elements(
                 continue
             ok, box, _ = is_element_clearly_visible(
                 view, el, inner_bounds, min_floor_z, max_ceil_z, fixture_occluders, left_el, right_el,
-                allow_side_cut=False
+                allow_side_cut=False, elev_room_info=elev_room_info
             )
             if ok:
                 seen_fids.add(fid)
                 visible_fixtures.append((el, box))
 
-    # Thu thập Railing thấy rõ trong phòng (lấy mẫu trên GetPath + ray-cast 3D loại bỏ tay vịn sau tường hoặc sau cửa)
+    # Thu thập Railing thấy rõ trong phòng (lấy mẫu trên GetPath + ray-cast 3D + kiểm tra Room loại bỏ tay vịn sau tường hoặc sau cửa)
     visible_railings = []
     for r_el in collect_cat_in_view(view, BuiltInCategory.OST_StairsRailing):
         fid = el_uid(r_el)
         if fid in seen_fids or is_el_hidden_in_view(view, r_el):
             continue
         ok_r, r_box = is_railing_clearly_visible(
-            view, r_el, inner_bounds, left_b, right_b, min_floor_z, max_ceil_z, fixture_occluders
+            view, r_el, inner_bounds, left_b, right_b, min_floor_z, max_ceil_z, fixture_occluders,
+            elev_room_info=elev_room_info
         )
         if ok_r:
             seen_fids.add(fid)
@@ -3227,25 +3340,23 @@ def dim_and_tag_visible_elements(
                 has_right_side_lining = True
                 break
 
-    # 2. THU THẬP CỬA ĐI & CỬA SỔ THỰC THẤY RÕ TRONG PHÒNG (BỎ QUA PANEL KÍNH FIX TRỐNG)
+    # 2. THU THẬP CỬA ĐI & CỬA SỔ THẤY RÕ TRONG PHÒNG (BỎ QUA PANEL KÍNH FIX, CỬA XOAY NGANG & CỬA BỊ KHUẤT)
     visible_openings = []
     for bic, is_door in ((BuiltInCategory.OST_Doors, True), (BuiltInCategory.OST_Windows, False)):
         els = collect_cat_in_view(view, bic)
         for el in els:
             if is_el_hidden_in_view(view, el):
                 continue
-            has_code = has_valid_opening_type_code(el)
-            cw_chk = get_curtain_wall_host(el)
             fam_chk = get_family_name(el)
-            # Bỏ qua tấm kính FIX trên Curtain Wall không có mã 建具 種類
-            if (not has_code) and (cw_chk is not None or u"パネル_FIX" in fam_chk):
+            # Bỏ qua tấm kính FIX trên Curtain Wall
+            if u"パネル_FIX" in fam_chk:
                 continue
             ok, box, side_flag = is_element_clearly_visible(
-                view, el, inner_bounds, min_floor_z, max_ceil_z, occluders, left_el, right_el,
-                allow_side_cut=True
+                view, el, inner_bounds, min_floor_z, max_ceil_z, fixture_occluders, left_el, right_el,
+                allow_side_cut=True, elev_room_info=elev_room_info
             )
             if ok:
-                visible_openings.append((el, is_door, box, side_flag, has_code))
+                visible_openings.append((el, is_door, box, side_flag))
 
     order_map = {"left": 0, "right": 1, "front": 2}
     visible_openings.sort(key=lambda item: (order_map.get(item[3], 2), item[2][0]))
@@ -3253,7 +3364,7 @@ def dim_and_tag_visible_elements(
     front_openings_count = len([item for item in visible_openings if item[3] == "front"])
     dimmed_cw_ids = set()
 
-    for op, is_door, box, side_flag, has_code in visible_openings:
+    for op, is_door, box, side_flag in visible_openings:
         u0, u1, z0, z1, _, _ = box
         cu0_op = max(u0, u_left_inner)
         cu1_op = min(u1, u_right_inner)
@@ -3263,9 +3374,9 @@ def dim_and_tag_visible_elements(
         u_op_mid = 0.5 * (cu0_op + cu1_op)
         local_ceil_z, local_ceil_ref = _get_local_ceil(u_op_mid)
 
-        # 2a. Đặt Tag cửa (STD, không leader) — chỉ đặt khi có mã 建具 種類 (SD, SD1, AW, WD...)
+        # 2a. Đặt Tag cửa (không leader, không phụ thuộc parameter)
         tag_sym = door_tag_sym if is_door else window_tag_sym
-        if tag_sym and has_code:
+        if tag_sym:
             try:
                 if side_flag == "left":
                     tu = u_left - paper_mm_to_ft(SIDE_TAG_OFFSET_PAPER_MM, view)
@@ -4178,13 +4289,10 @@ def place_room_tag_for_view(view, inner_bounds, left_b, right_b, level_z, max_ce
     if not should_add_room_tag_for_view(view):
         return
     if room_tag_type is None:
-        output.print_md(
-            u"  - *Cảnh báo:* Không tìm thấy Room Tag `{}` trong project.".format(ROOM_TAG_FAMILY)
-        )
         return
 
     # Kiểm tra xem view đã có sẵn RoomTag cùng family chưa để tránh tạo trùng
-    t_fam = normalize_spaces(ROOM_TAG_FAMILY)
+    t_fam = normalize_spaces(room_tag_type.FamilyName)
     rtag = None
     try:
         existing_rtags = list(
@@ -4436,17 +4544,189 @@ def process_elevation(
     output.print_md(u"- **{}**: Hoàn tất triển khai 2D (展開図).".format(to_unicode(view.Name)))
 
 
+# ==============================================================================
+# HỘP THOẠI CHỌN TAG (CỬA ĐI / CỬA SỔ / ROOM TAG) & LƯU LỊCH SỬ LỰA CHỌN GẦN NHẤT
+# ==============================================================================
+def _get_settings_path():
+    try:
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+    except Exception:
+        base_dir = os.getcwd()
+    return os.path.join(base_dir, SETTINGS_FILE_NAME)
+
+
+def load_last_tag_settings():
+    path = _get_settings_path()
+    if not os.path.exists(path):
+        return {}
+    try:
+        with io.open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_last_tag_settings(data):
+    path = _get_settings_path()
+    try:
+        raw = json.dumps(data, ensure_ascii=False, indent=2)
+        if isinstance(raw, bytes) and hasattr(raw, "decode"):
+            raw = raw.decode("utf-8")
+        with io.open(path, "w", encoding="utf-8") as f:
+            f.write(raw)
+    except Exception:
+        pass
+
+
+def collect_tag_symbol_choices(bic):
+    """Lấy danh sách toàn bộ Family : Type của category tag có sẵn trong project."""
+    items = []
+    seen = set()
+    try:
+        syms = FilteredElementCollector(doc).OfCategory(bic).OfClass(FamilySymbol).ToElements()
+    except Exception:
+        syms = []
+    for sym in syms:
+        try:
+            fam = to_unicode(sym.FamilyName).strip()
+            typ = to_unicode(get_el_name(sym)).strip()
+            label = u"{} : {}".format(fam, typ) if typ else fam
+            if label in seen:
+                label = u"{} (Id:{})".format(label, eid_int(sym.Id))
+            seen.add(label)
+            items.append((label, sym))
+        except Exception:
+            continue
+    items.sort(key=lambda x: x[0].lower())
+    return items
+
+
+def _pick_initial_tag_label(choices, saved_label, default_fam, default_typ):
+    labels = [c[0] for c in choices]
+    if saved_label:
+        norm_saved = saved_label.replace(u" :: ", u" : ")
+        if norm_saved in labels:
+            return norm_saved
+        if saved_label in labels:
+            return saved_label
+    if saved_label == NONE_TAG_LABEL:
+        return NONE_TAG_LABEL
+    t_fam = normalize_spaces(default_fam)
+    t_typ = normalize_spaces(default_typ)
+    fallback_fam = None
+    for lbl, sym in choices:
+        if sym is None:
+            continue
+        if normalize_spaces(sym.FamilyName) == t_fam:
+            if normalize_spaces(get_el_name(sym)) == t_typ:
+                return lbl
+            if fallback_fam is None:
+                fallback_fam = lbl
+    if fallback_fam is not None:
+        return fallback_fam
+    for lbl, sym in choices:
+        if sym is not None:
+            return lbl
+    return NONE_TAG_LABEL
+
+
+class TenkaiTagSettingsWindow(forms.WPFWindow):
+    def __init__(self, xaml_path, view_count, door_choices, win_choices, room_choices, last_cfg):
+        forms.WPFWindow.__init__(self, xaml_path)
+        self.confirmed = False
+        self.door_map = dict(door_choices)
+        self.win_map = dict(win_choices)
+        self.room_map = dict(room_choices)
+
+        self.txt_view_summary.Text = u"Sẽ xử lý {} Elevation View".format(view_count)
+
+        self._bind_combo(
+            self.cb_door_tag, door_choices,
+            last_cfg.get("door_tag"), DOOR_TAG_FAMILY, DOOR_TAG_TYPE
+        )
+        self._bind_combo(
+            self.cb_window_tag, win_choices,
+            last_cfg.get("window_tag"), WINDOW_TAG_FAMILY, WINDOW_TAG_TYPE
+        )
+        self._bind_combo(
+            self.cb_room_tag, room_choices,
+            last_cfg.get("room_tag"), ROOM_TAG_FAMILY, ROOM_TAG_TYPE
+        )
+
+    def _bind_combo(self, combo, choices, saved_label, def_fam, def_typ):
+        combo.Items.Clear()
+        for lbl, _ in choices:
+            combo.Items.Add(lbl)
+        init_lbl = _pick_initial_tag_label(choices, saved_label, def_fam, def_typ)
+        combo.SelectedItem = init_lbl
+
+    def on_cancel(self, sender, args):
+        self.confirmed = False
+        self.Close()
+
+    def on_run(self, sender, args):
+        self.confirmed = True
+        self.Close()
+
+    def get_result(self):
+        d_lbl = to_unicode(self.cb_door_tag.SelectedItem) if self.cb_door_tag.SelectedItem else NONE_TAG_LABEL
+        w_lbl = to_unicode(self.cb_window_tag.SelectedItem) if self.cb_window_tag.SelectedItem else NONE_TAG_LABEL
+        r_lbl = to_unicode(self.cb_room_tag.SelectedItem) if self.cb_room_tag.SelectedItem else NONE_TAG_LABEL
+        return {
+            "door_label": d_lbl,
+            "window_label": w_lbl,
+            "room_label": r_lbl,
+            "door_sym": self.door_map.get(d_lbl),
+            "window_sym": self.win_map.get(w_lbl),
+            "room_sym": self.room_map.get(r_lbl),
+        }
+
+
+def show_tag_selection_dialog(view_count):
+    door_choices = collect_tag_symbol_choices(BuiltInCategory.OST_DoorTags) + [(NONE_TAG_LABEL, None)]
+    win_choices = collect_tag_symbol_choices(BuiltInCategory.OST_WindowTags) + [(NONE_TAG_LABEL, None)]
+    room_choices = collect_tag_symbol_choices(BuiltInCategory.OST_RoomTags) + [(NONE_TAG_LABEL, None)]
+    last_cfg = load_last_tag_settings()
+
+    xaml_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.xaml")
+    if not os.path.exists(xaml_path):
+        # Fallback nếu thiếu file ui.xaml
+        return {
+            "door_sym": get_tag_symbol(BuiltInCategory.OST_DoorTags, DOOR_TAG_FAMILY, DOOR_TAG_TYPE),
+            "window_sym": get_tag_symbol(BuiltInCategory.OST_WindowTags, WINDOW_TAG_FAMILY, WINDOW_TAG_TYPE),
+            "room_sym": get_room_tag_type(ROOM_TAG_FAMILY, ROOM_TAG_TYPE),
+        }
+
+    dlg = TenkaiTagSettingsWindow(xaml_path, view_count, door_choices, win_choices, room_choices, last_cfg)
+    dlg.ShowDialog()
+    if not dlg.confirmed:
+        return None
+
+    res = dlg.get_result()
+    save_last_tag_settings({
+        "door_tag": res["door_label"],
+        "window_tag": res["window_label"],
+        "room_tag": res["room_label"],
+    })
+    return res
+
+
 def main():
     views = get_target_elevations()
     if not views:
         return
 
+    tag_cfg = show_tag_selection_dialog(len(views))
+    if tag_cfg is None:
+        return
+
     mask_line_style = get_line_style_by_name(MASKING_LINE_STYLE_NAME)
     dim_type = get_dimension_type(PREFERRED_DIM_TYPE_NAME)
-    door_tag_sym = get_tag_symbol(BuiltInCategory.OST_DoorTags, DOOR_TAG_FAMILY, DOOR_TAG_TYPE)
-    window_tag_sym = get_tag_symbol(BuiltInCategory.OST_WindowTags, WINDOW_TAG_FAMILY, WINDOW_TAG_TYPE)
+    door_tag_sym = tag_cfg.get("door_sym")
+    window_tag_sym = tag_cfg.get("window_sym")
     multicat_tag_sym = get_tag_symbol(BuiltInCategory.OST_MultiCategoryTags, MULTICAT_TAG_FAMILY, MULTICAT_TAG_TYPE)
-    room_tag_type = get_room_tag_type(ROOM_TAG_FAMILY, ROOM_TAG_TYPE)
+    room_tag_type = tag_cfg.get("room_sym")
 
     with revit.Transaction("Triển khai 2D Elevation phòng (展開図)"):
         activated_any = False

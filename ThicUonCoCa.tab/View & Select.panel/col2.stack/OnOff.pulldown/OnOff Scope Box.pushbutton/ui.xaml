@@ -1,0 +1,484 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="On/Off Scope Box"
+        Width="510"
+        SizeToContent="Height"
+        ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen"
+        Background="#F8FAFC"
+        FontFamily="Segoe UI"
+        FontSize="12.5">
+    <Window.Resources>
+        <Style x:Key="ScopeCardRadio" TargetType="RadioButton">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Margin" Value="0,0,0,7"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="card"
+                                Background="#FFFFFF"
+                                BorderBrush="#E2E8F0"
+                                BorderThickness="1.2"
+                                CornerRadius="6"
+                                Padding="11,9">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="22"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid Grid.Column="0"
+                                      VerticalAlignment="Center"
+                                      HorizontalAlignment="Left">
+                                    <Ellipse x:Name="outerDot"
+                                             Width="15"
+                                             Height="15"
+                                             Stroke="#94A3B8"
+                                             StrokeThickness="1.6"
+                                             Fill="#FFFFFF"/>
+                                    <Ellipse x:Name="innerDot"
+                                             Width="7.5"
+                                             Height="7.5"
+                                             Fill="#E11D74"
+                                             Visibility="Collapsed"/>
+                                </Grid>
+                                <ContentPresenter Grid.Column="1"
+                                                  VerticalAlignment="Center"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="card" Property="Background" Value="#FFF7FA"/>
+                                <Setter TargetName="card" Property="BorderBrush" Value="#F3A6C8"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="card" Property="Background" Value="#FFF5F9"/>
+                                <Setter TargetName="card" Property="BorderBrush" Value="#E11D74"/>
+                                <Setter TargetName="outerDot" Property="Stroke" Value="#E11D74"/>
+                                <Setter TargetName="innerDot" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="card" Property="Background" Value="#F1F5F9"/>
+                                <Setter TargetName="card" Property="BorderBrush" Value="#E2E8F0"/>
+                                <Setter TargetName="outerDot" Property="Stroke" Value="#CBD5E1"/>
+                                <Setter Property="Opacity" Value="0.6"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="QuickBtn" TargetType="Button">
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="Padding" Value="12,0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Background" Value="#FFFFFF"/>
+            <Setter Property="Foreground" Value="#334155"/>
+            <Setter Property="BorderBrush" Value="#CBD5E1"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="5"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#F1F5F9"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#E2E8F0"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.48"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="HideActionBtn" TargetType="Button">
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="Padding" Value="12,0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Background" Value="#E11D74"/>
+            <Setter Property="Foreground" Value="#FFFFFF"/>
+            <Setter Property="BorderBrush" Value="#B80D57"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="5"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#C81665"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#A81054"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.48"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="ShowActionBtn" TargetType="Button">
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="Padding" Value="12,0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Background" Value="#1B6E5E"/>
+            <Setter Property="Foreground" Value="#FFFFFF"/>
+            <Setter Property="BorderBrush" Value="#145448"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="5"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#155A4D"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#0F443A"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.48"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Border Padding="18">
+        <StackPanel>
+            <!-- Header -->
+            <TextBlock Text="ẨN / HIỆN SCOPE BOX"
+                       FontSize="14.5"
+                       FontWeight="Bold"
+                       Foreground="#0F172A"
+                       Margin="0,0,0,8"/>
+
+            <!-- Active View Context Box -->
+            <Border Background="#FFFFFF"
+                    BorderBrush="#E2E8F0"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="12,9"
+                    Margin="0,0,0,12">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,10,0">
+                        <TextBlock x:Name="txt_view_name"
+                                   Text="View hiện hành: ..."
+                                   FontSize="12"
+                                   Foreground="#334155"
+                                   TextTrimming="CharacterEllipsis"/>
+                        <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                            <Border x:Name="brd_scope_badge"
+                                    Background="#E6F7F1"
+                                    BorderBrush="#7CE0BE"
+                                    BorderThickness="1"
+                                    CornerRadius="4"
+                                    Padding="6,1"
+                                    Margin="0,0,8,0"
+                                    VerticalAlignment="Center">
+                                <TextBlock x:Name="txt_scope_badge"
+                                           Text="VIEW"
+                                           FontSize="10.5"
+                                           FontWeight="Bold"
+                                           Foreground="#1B6E5E"/>
+                            </Border>
+                            <TextBlock x:Name="txt_target_info"
+                                       Text="Áp dụng trực tiếp vào View hiện hành"
+                                       FontSize="12"
+                                       FontWeight="SemiBold"
+                                       Foreground="#0F172A"
+                                       VerticalAlignment="Center"
+                                       TextWrapping="Wrap"
+                                       MaxWidth="285"/>
+                        </StackPanel>
+                    </StackPanel>
+                    <Border x:Name="bdg_active_state"
+                            Grid.Column="1"
+                            VerticalAlignment="Center"
+                            CornerRadius="10"
+                            Padding="10,3"
+                            Background="#E6F7F1"
+                            BorderBrush="#7CE0BE"
+                            BorderThickness="1">
+                        <TextBlock x:Name="txt_active_state"
+                                   Text="Đang hiện"
+                                   FontSize="11.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="#1B6E5E"/>
+                    </Border>
+                </Grid>
+            </Border>
+
+            <!-- Warning if Annotation Categories master switch is off -->
+            <Border x:Name="brd_ann_warning"
+                    Visibility="Collapsed"
+                    Background="#FCE3EE"
+                    BorderBrush="#F3A6C8"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="10,8"
+                    Margin="0,0,0,12">
+                <StackPanel>
+                    <TextBlock x:Name="txt_ann_warning"
+                               Text="Lưu ý: Có view/template đang tắt mục tổng 'Show annotation categories'."
+                               FontSize="11.5"
+                               FontWeight="SemiBold"
+                               Foreground="#B80D57"
+                               TextWrapping="Wrap"/>
+                    <CheckBox x:Name="chk_enable_ann_master"
+                              Content="Tự động bật lại 'Show annotation categories' khi chọn Hiện"
+                              IsChecked="True"
+                              FontSize="11.5"
+                              Foreground="#7A0B3B"
+                              Margin="0,4,0,0"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Scope Selection Section -->
+            <TextBlock Text="PHẠM VI ÁP DỤNG"
+                       FontSize="10.5"
+                       FontWeight="Bold"
+                       Foreground="#64748B"
+                       Margin="2,0,0,7"/>
+
+            <!-- Option 1: Active View -->
+            <RadioButton x:Name="rb_scope_active"
+                         GroupName="grp_scope"
+                         IsChecked="True"
+                         Style="{StaticResource ScopeCardRadio}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,8,0">
+                        <TextBlock Text="View hiện hành"
+                                   FontSize="12.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="#0F172A"/>
+                        <TextBlock x:Name="txt_opt_active_sub"
+                                   Text="Tự động nhận diện View Template hoặc View (&lt;None&gt;)"
+                                   FontSize="11"
+                                   Foreground="#64748B"
+                                   TextTrimming="CharacterEllipsis"
+                                   Margin="0,1,0,0"/>
+                    </StackPanel>
+                    <Border x:Name="bdg_opt_active"
+                            Grid.Column="1"
+                            VerticalAlignment="Center"
+                            CornerRadius="9"
+                            Padding="8,2"
+                            Background="#F1F5F9"
+                            BorderBrush="#CBD5E1"
+                            BorderThickness="1">
+                        <TextBlock x:Name="txt_opt_active_cnt"
+                                   Text="1 mục"
+                                   FontSize="10.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="#475569"/>
+                    </Border>
+                </Grid>
+            </RadioButton>
+
+            <!-- Option 2: All View Templates -->
+            <RadioButton x:Name="rb_scope_templates"
+                         GroupName="grp_scope"
+                         Style="{StaticResource ScopeCardRadio}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,8,0">
+                        <TextBlock Text="Tất cả View Template (Toàn bộ Project)"
+                                   FontSize="12.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="#0F172A"/>
+                        <TextBlock x:Name="txt_opt_templates_sub"
+                                   Text="0 đang hiện · 0 đang ẩn"
+                                   FontSize="11"
+                                   Foreground="#64748B"
+                                   Margin="0,1,0,0"/>
+                    </StackPanel>
+                    <Border Grid.Column="1"
+                            VerticalAlignment="Center"
+                            CornerRadius="9"
+                            Padding="8,2"
+                            Background="#FCE3EE"
+                            BorderBrush="#F3A6C8"
+                            BorderThickness="1">
+                        <TextBlock x:Name="txt_opt_templates_cnt"
+                                   Text="0 template"
+                                   FontSize="10.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="#B80D57"/>
+                    </Border>
+                </Grid>
+            </RadioButton>
+
+            <!-- Option 3: All Views with Template = None -->
+            <RadioButton x:Name="rb_scope_none"
+                         GroupName="grp_scope"
+                         Style="{StaticResource ScopeCardRadio}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,8,0">
+                        <TextBlock Text="Tất cả View không dùng Template (&lt;None&gt;)"
+                                   FontSize="12.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="#0F172A"/>
+                        <TextBlock x:Name="txt_opt_none_sub"
+                                   Text="0 đang hiện · 0 đang ẩn"
+                                   FontSize="11"
+                                   Foreground="#64748B"
+                                   Margin="0,1,0,0"/>
+                    </StackPanel>
+                    <Border Grid.Column="1"
+                            VerticalAlignment="Center"
+                            CornerRadius="9"
+                            Padding="8,2"
+                            Background="#E6F7F1"
+                            BorderBrush="#7CE0BE"
+                            BorderThickness="1">
+                        <TextBlock x:Name="txt_opt_none_cnt"
+                                   Text="0 view"
+                                   FontSize="10.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="#1B6E5E"/>
+                    </Border>
+                </Grid>
+            </RadioButton>
+
+            <!-- Option 4: All Project (Templates + None Views) -->
+            <RadioButton x:Name="rb_scope_all"
+                         GroupName="grp_scope"
+                         Style="{StaticResource ScopeCardRadio}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,8,0">
+                        <TextBlock Text="Toàn bộ Project (View Template + View &lt;None&gt;)"
+                                   FontSize="12.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="#0F172A"/>
+                        <TextBlock x:Name="txt_opt_all_sub"
+                                   Text="0 đang hiện · 0 đang ẩn"
+                                   FontSize="11"
+                                   Foreground="#64748B"
+                                   Margin="0,1,0,0"/>
+                    </StackPanel>
+                    <Border Grid.Column="1"
+                            VerticalAlignment="Center"
+                            CornerRadius="9"
+                            Padding="8,2"
+                            Background="#F1F5F9"
+                            BorderBrush="#CBD5E1"
+                            BorderThickness="1">
+                        <TextBlock x:Name="txt_opt_all_cnt"
+                                   Text="0 mục"
+                                   FontSize="10.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="#334155"/>
+                    </Border>
+                </Grid>
+            </RadioButton>
+
+            <!-- Extra Option for Views whose Template does not control Annotation V/G -->
+            <CheckBox x:Name="chk_include_uncontrolled"
+                      Visibility="Collapsed"
+                      IsChecked="True"
+                      Content="Bao gồm các View có Template nhưng không khóa V/G Annotation"
+                      FontSize="11.5"
+                      Foreground="#475569"
+                      Margin="4,1,0,10"/>
+
+            <!-- Action Buttons -->
+            <Grid Margin="0,6,0,10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="10"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Button x:Name="btn_hide"
+                        Grid.Column="0"
+                        Content="Ẩn Scope Box"
+                        Style="{StaticResource HideActionBtn}"
+                        ToolTip="Ẩn Scope Box trên phạm vi đang chọn"/>
+                <Button x:Name="btn_show"
+                        Grid.Column="2"
+                        Content="Hiện Scope Box"
+                        Style="{StaticResource ShowActionBtn}"
+                        ToolTip="Hiện Scope Box trên phạm vi đang chọn"/>
+            </Grid>
+
+            <!-- Footer -->
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="txt_footer_hint"
+                           Grid.Column="0"
+                           Text="Chọn phạm vi rồi bấm Ẩn hoặc Hiện để áp dụng ngay."
+                           FontSize="11"
+                           Foreground="#64748B"
+                           VerticalAlignment="Center"
+                           TextWrapping="Wrap"
+                           Margin="0,0,10,0"/>
+                <Button x:Name="btn_cancel"
+                        Grid.Column="1"
+                        Content="Đóng"
+                        Width="78"
+                        Height="30"
+                        IsCancel="True"
+                        Style="{StaticResource QuickBtn}"/>
+            </Grid>
+        </StackPanel>
+    </Border>
+</Window>

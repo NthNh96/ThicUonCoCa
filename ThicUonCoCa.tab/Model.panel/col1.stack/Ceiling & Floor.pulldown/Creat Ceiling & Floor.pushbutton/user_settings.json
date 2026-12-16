@@ -1,12 +1,12 @@
 {
-  "do_ceiling": true, 
+  "do_ceiling": false, 
   "default_ceiling_offset_mm": 2500.0, 
   "default_ceiling_type_name": "GB-R(t9.5)/クロス", 
-  "default_floor_offset_mm": 0.0, 
+  "default_floor_offset_mm": 200.0, 
   "mode": "visible_walls", 
-  "do_floor": false, 
+  "do_floor": true, 
   "excluded_keywords_text": "EV, EPS, PS, AL, 階段室", 
-  "default_floor_type_name": "*一般130", 
+  "default_floor_type_name": "RC100", 
   "include_columns": false, 
   "include_separators": false, 
   "in_place_update": true

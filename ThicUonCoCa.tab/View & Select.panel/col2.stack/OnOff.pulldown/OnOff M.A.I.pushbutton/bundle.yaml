@@ -1,0 +1,6 @@
+title: "On/Off\nM.A.I"
+tooltip: >-
+  Ẩn hoặc hiện nhanh các Categories thuộc Model, Annotation, Imported
+  và các file Revit Links trong Visibility/Graphic Overrides.
+  Hỗ trợ tìm kiếm theo tên hiển thị hoặc tên tiếng Anh, áp dụng cho
+  View / View Template hiện hành hoặc toàn bộ dự án.

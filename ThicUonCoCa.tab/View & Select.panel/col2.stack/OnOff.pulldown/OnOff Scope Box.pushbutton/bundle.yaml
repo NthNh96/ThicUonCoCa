@@ -1,0 +1,6 @@
+title: "On/Off\nScope Box"
+tooltip: >-
+  Ẩn hoặc hiện nhanh Scope Box (OST_VolumeOfInterest) trong View Template
+  hoặc trực tiếp trên View (<None>).
+  Hỗ trợ áp dụng cho View hiện hành, toàn bộ View Template, toàn bộ View
+  không dùng Template (<None>), hoặc toàn bộ Project.

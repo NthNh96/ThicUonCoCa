@@ -1,0 +1,8 @@
+title: "On/Off"
+tooltip: >-
+  Bật/tắt nhanh hiển thị Section/Elevation/Reference Plane, Scope Box
+  và các Category (Model, Annotation, Imported, Revit Links).
+layout:
+  - OnOff Sec Ele Ref
+  - OnOff Scope Box
+  - OnOff M.A.I

@@ -11,7 +11,7 @@ import os
 import sys
 
 _PANEL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_CORE_DIR = os.path.join(_PANEL_DIR, "AutoCeilingFloor.pushbutton")
+_CORE_DIR = os.path.join(_PANEL_DIR, "Creat Ceiling & Floor.pushbutton")
 if _CORE_DIR not in sys.path:
     sys.path.insert(0, _CORE_DIR)
 
@@ -109,31 +109,33 @@ def main():
         c_matches = match_regions_to_existing(doc, regions, KIND_CEILING)
         for idx, reg in enumerate(regions):
             m = c_matches.get(idx)
-            if m and m.get("elem") is not None:
-                tasks.append({
-                    "kind": KIND_CEILING,
-                    "region": reg,
-                    "existing_elem": m["elem"],
-                    "needs_sketch_update": bool(m.get("needs_sketch_update", False)),
-                    "type_id": None,      # Keep existing Ceiling Type
-                    "offset_mm": None,    # Keep existing Ceiling Height
-                    "in_place_update": True,
-                })
+            if m and m.get("all_matches"):
+                for m_item in m["all_matches"]:
+                    tasks.append({
+                        "kind": KIND_CEILING,
+                        "region": reg,
+                        "existing_elem": m_item["elem"],
+                        "needs_sketch_update": bool(m_item["needs_sketch_update"]),
+                        "type_id": None,      # Keep existing Ceiling Type
+                        "offset_mm": None,    # Keep existing Ceiling Height
+                        "in_place_update": True,
+                    })
 
     if do_f:
         f_matches = match_regions_to_existing(doc, regions, KIND_FLOOR)
         for idx, reg in enumerate(regions):
             m = f_matches.get(idx)
-            if m and m.get("elem") is not None:
-                tasks.append({
-                    "kind": KIND_FLOOR,
-                    "region": reg,
-                    "existing_elem": m["elem"],
-                    "needs_sketch_update": bool(m.get("needs_sketch_update", False)),
-                    "type_id": None,      # Keep existing Floor Type
-                    "offset_mm": None,    # Keep existing Floor Height
-                    "in_place_update": True,
-                })
+            if m and m.get("all_matches"):
+                for m_item in m["all_matches"]:
+                    tasks.append({
+                        "kind": KIND_FLOOR,
+                        "region": reg,
+                        "existing_elem": m_item["elem"],
+                        "needs_sketch_update": bool(m_item["needs_sketch_update"]),
+                        "type_id": None,      # Keep existing Floor Type
+                        "offset_mm": None,    # Keep existing Floor Height
+                        "in_place_update": True,
+                    })
 
     if not tasks:
         MessageBox.Show(
