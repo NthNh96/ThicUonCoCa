@@ -967,11 +967,17 @@ def _estimate_col_width(heading, sample_texts, is_editable):
     def visual_len(s):
         if not s:
             return 0
-        first_line = to_unicode(s).splitlines()[0] if to_unicode(s).splitlines() else u""
-        total = 0.0
-        for ch in first_line:
-            total += 1.65 if ord(ch) > 127 else 1.0
-        return total
+        lines = to_unicode(s).splitlines()
+        if not lines:
+            return 0
+        best = 0.0
+        for line in lines:
+            total = 0.0
+            for ch in line:
+                total += 1.65 if ord(ch) > 127 else 1.0
+            if total > best:
+                best = total
+        return best
 
     max_v = visual_len(heading)
     for t in sample_texts[:40]:
@@ -1945,7 +1951,7 @@ XAML_UI = u"""
                 </Grid.RowDefinitions>
 
                 <DockPanel Grid.Row="0" Margin="0,0,0,6" LastChildFill="True">
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="8,0,0,0">
                         <Button x:Name="btnApplyBatch" Content="Áp dụng cho ô chọn"
                                 Style="{StaticResource TealBtn}" Margin="0,0,6,0"
                                 ToolTip="Gán giá trị ở ô bên trái vào toàn bộ các ô Text đang chọn (để trống = xóa)"/>
@@ -1957,15 +1963,18 @@ XAML_UI = u"""
                                 ToolTip="Khôi phục các ô đang chọn về giá trị ban đầu trong Revit"/>
                     </StackPanel>
                     <DockPanel LastChildFill="True">
-                        <TextBlock DockPanel.Dock="Left" Text="Sửa đồng loạt:" VerticalAlignment="Center"
-                                   FontSize="12" FontWeight="SemiBold" Foreground="#334155" Margin="0,0,8,0"/>
+                        <TextBlock DockPanel.Dock="Left" Text="Sửa đồng loạt:" VerticalAlignment="Top" Margin="0,6,8,0"
+                                   FontSize="12" FontWeight="SemiBold" Foreground="#334155"/>
                         <Grid>
-                            <TextBox x:Name="txtBatchValue" Height="28" VerticalContentAlignment="Center"
-                                     Padding="8,2" FontSize="12" BorderBrush="#CBD5E1" BorderThickness="1"/>
+                            <TextBox x:Name="txtBatchValue" MinHeight="28" MaxHeight="96"
+                                     VerticalContentAlignment="Top" Padding="8,5" FontSize="12"
+                                     TextWrapping="Wrap" AcceptsReturn="False"
+                                     VerticalScrollBarVisibility="Auto"
+                                     BorderBrush="#CBD5E1" BorderThickness="1"/>
                             <TextBlock x:Name="lblBatchPlaceholder"
-                                       Text="Nhập nội dung mới để điền đồng loạt các ô đang chọn (để trống = xóa)..."
-                                       Foreground="#94A3B8" FontSize="11.5" Margin="10,0,0,0"
-                                       VerticalAlignment="Center" IsHitTestVisible="False"/>
+                                       Text="Nhập nội dung mới để điền đồng loạt các ô đang chọn (Shift+Enter xuống dòng • Enter áp dụng • trống = xóa)..."
+                                       Foreground="#94A3B8" FontSize="11.5" Margin="10,6,0,0"
+                                       VerticalAlignment="Top" IsHitTestVisible="False"/>
                         </Grid>
                     </DockPanel>
                 </DockPanel>
@@ -1989,7 +1998,7 @@ XAML_UI = u"""
                         </Grid>
                         <TextBlock VerticalAlignment="Center" FontSize="11" Foreground="#64748B"
                                    TextTrimming="CharacterEllipsis"
-                                   Text="Double-click ô để sửa 1 chỗ • Kéo / Ctrl / Shift chọn nhiều ô • Click tiêu đề cột/nhóm chọn cả cột"/>
+                                   Text="Double-click ô để sửa (Shift+Enter xuống dòng) • Kéo / Ctrl / Shift chọn nhiều ô • Click tiêu đề cột/nhóm chọn cả cột"/>
                     </DockPanel>
                 </DockPanel>
             </Grid>
@@ -2198,8 +2207,12 @@ def _create_editable_cell_editing_template(col_idx):
 <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
               xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <TextBox Text="{{Binding Cells[{i}].EditText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}}"
-             Padding="4,2" FontSize="11.5" Background="#FFFFFF" Foreground="#0F172A"
-             BorderBrush="#1B6E5E" BorderThickness="1.5" VerticalContentAlignment="Center"
+             Padding="4,3" MinHeight="24" MaxHeight="140" FontSize="11.5"
+             Background="#FFFFFF" Foreground="#0F172A"
+             BorderBrush="#1B6E5E" BorderThickness="1.5"
+             VerticalContentAlignment="Top"
+             TextWrapping="NoWrap"
+             VerticalScrollBarVisibility="Auto"
              AcceptsReturn="False"/>
 </DataTemplate>
 """.format(i=col_idx)
@@ -2365,7 +2378,7 @@ class ScheduleEditorWindow(object):
         self.btnReloadSheet.Click += self._on_reload_sheet
 
         self.txtBatchValue.TextChanged += self._on_batch_text_changed
-        self.txtBatchValue.KeyDown += self._on_batch_key_down
+        self.txtBatchValue.PreviewKeyDown += self._on_batch_preview_key_down
         self.btnApplyBatch.Click += self._on_apply_batch
         self.btnClearSelected.Click += self._on_clear_selected
         self.btnRevertSelected.Click += self._on_revert_selected
@@ -2863,10 +2876,24 @@ class ScheduleEditorWindow(object):
             Visibility.Collapsed if self.txtBatchValue.Text else Visibility.Visible
         )
 
-    def _on_batch_key_down(self, sender, args):
+    def _insert_newline_in_textbox(self, tb):
+        if tb is None:
+            return
+        caret = tb.SelectionStart
+        sel_len = tb.SelectionLength
+        cur = to_unicode(tb.Text)
+        tb.Text = cur[:caret] + u"\r\n" + cur[caret + sel_len:]
+        tb.SelectionStart = caret + 2
+
+    def _on_batch_preview_key_down(self, sender, args):
         if args.Key == Key.Return:
-            self._apply_batch_value()
-            args.Handled = True
+            shift_down = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift
+            if shift_down:
+                self._insert_newline_in_textbox(self.txtBatchValue)
+                args.Handled = True
+            else:
+                self._apply_batch_value()
+                args.Handled = True
 
     def _on_row_search_changed(self, sender, args):
         self.lblRowPlaceholder.Visibility = (
@@ -2926,6 +2953,11 @@ class ScheduleEditorWindow(object):
 
     def _on_grid_preview_key_down(self, sender, args):
         if isinstance(args.OriginalSource, TextBox):
+            if args.Key == Key.Return:
+                shift_down = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift
+                if shift_down:
+                    self._insert_newline_in_textbox(args.OriginalSource)
+                    args.Handled = True
             return
         if args.Key == Key.Delete:
             self._clear_selected_cells()
