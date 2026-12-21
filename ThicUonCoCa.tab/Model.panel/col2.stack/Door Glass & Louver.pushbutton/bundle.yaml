@@ -1,0 +1,6 @@
+title: "Door Glass & Louver"
+tooltip: >-
+  Chọn cửa bất kỳ (trước hoặc sau khi mở tool) để tự động nhận diện tham số
+  tiếng Nhật / tiếng Anh của Kính và Lá sách, hiển thị mặt đứng preview tương tác
+  và nhập số trực tiếp để cập nhật vào Type hiện tại trong khi vẫn thao tác Revit song song.
+context: doc-project

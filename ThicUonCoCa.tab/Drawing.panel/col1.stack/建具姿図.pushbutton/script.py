@@ -44,8 +44,11 @@ HOUKI_DASH_CHARS = set([u"-", u"－", u"ー", u"—", u"–", u"―", u"−", u"
 
 NONE_TAG_LABEL = u"(Không đặt)"
 SETTINGS_FILE_NAME = "last_settings.json"
+DIM_POS_ABOVE_CEILING = u"above_ceiling"
+DIM_POS_BELOW_LEVEL = u"below_level"
 
 POCKET_KEYWORD = u"引込"
+HIKINOKOSHI_PARAM_KEYWORD = u"引残し"
 SLIDING_KEYWORDS = (u"引分", u"引戸", u"片引", u"ハンガー")
 
 DIM_PREFIX_CH = "CH"
@@ -239,6 +242,34 @@ def get_houki_value(opening):
 
 def should_place_houki_tag(opening):
     return len(get_houki_value(opening)) > 0
+
+
+def get_hikinokoshi_ft(opening):
+    """Tìm giá trị (feet > 1mm) của parameter (Instance/Type) chứa chữ '引残し' trên cửa."""
+    if opening is None:
+        return None
+    targets = [opening]
+    if hasattr(opening, "Symbol") and opening.Symbol:
+        targets.append(opening.Symbol)
+    for el in targets:
+        try:
+            for p in el.Parameters:
+                try:
+                    defn = p.Definition
+                    if defn is None:
+                        continue
+                    pname = to_unicode(defn.Name).strip()
+                    if not pname or (HIKINOKOSHI_PARAM_KEYWORD not in pname):
+                        continue
+                    if p.StorageType == StorageType.Double and p.HasValue:
+                        val = p.AsDouble()
+                        if val > mm_to_ft(1.0):
+                            return val
+                except Exception:
+                    continue
+        except Exception:
+            continue
+    return None
 
 
 # ==============================================================================
@@ -826,6 +857,8 @@ def analyze_pocket_door(opening, info):
         "mask_x_max": mask_x_max,
         "open_l": open_l,
         "open_r": open_r,
+        "z_bot": f_zmin,
+        "z_top_in": z_top_in,
         "pocket_segments": pocket_segments,
     }
 
@@ -1675,6 +1708,181 @@ def get_vertical_opening_refs(opening, horiz_refs, h_bot_z, h_top_z):
     return ref_bot, ref_top
 
 
+def _collect_lock_candidates(vert_refs, target_x, tol_ft):
+    """Thu thập danh sách Reference đứng gần target_x để align/lock (ưu tiên refplane trước panel/frame)."""
+    kind_order = {"refplane": 0, "panel": 1, "frame": 2, "other": 3, "glass": 4}
+    raw = []
+    seen_stables = set()
+    for coord, prio, kind, fref in vert_refs:
+        if fref is None:
+            continue
+        dist = abs(coord - target_x)
+        if dist > tol_ft:
+            continue
+        try:
+            st = fref.ConvertToStableRepresentation(doc)
+        except Exception:
+            st = None
+        if st and st in seen_stables:
+            continue
+        if st:
+            seen_stables.add(st)
+        # Nhóm theo sai số 0.5mm để cùng vị trí sẽ ưu tiên tuyệt đối refplane
+        dist_bucket = round(dist / mm_to_ft(0.5))
+        raw.append(((dist_bucket, kind_order.get(kind, 5), prio, dist), coord, prio, kind, fref))
+    raw.sort(key=lambda item: item[0])
+    return [(it[1], it[2], it[3], it[4]) for it in raw]
+
+
+def _find_hikinokoshi_line_plan(opening, info, pocket_info, vert_refs, h_top_z):
+    """
+    Nếu cửa lùa có parameter chứa '引残し' (> 1mm), trả về (z_bot, z_top, target_xs)
+    để vẽ Detail Line 3HA01-1 và lock vào Reference Plane tương ứng.
+    """
+    hiki_ft = get_hikinokoshi_ft(opening)
+    if hiki_ft is None:
+        return None
+
+    # Xác định chiều cao đường nét đứt (từ đáy cửa tới mép dưới thanh khung trên / đỉnh cánh)
+    if pocket_info is not None:
+        z_bot = pocket_info["z_bot"]
+        z_top = pocket_info["z_top_in"]
+        open_l = pocket_info["open_l"]
+        open_r = pocket_info["open_r"]
+        target_xs = []
+        if pocket_info["has_left_pocket"]:
+            target_xs.append(open_l + hiki_ft)
+        if pocket_info["has_right_pocket"]:
+            target_xs.append(open_r - hiki_ft)
+        return (z_bot, z_top, target_xs) if target_xs else None
+
+    # Trường hợp cửa lùa không âm tường (引分 / 片引 / ハンガー / 引戸...) có parameter chứa 引残し
+    z_bot = info["bot_z"]
+    panel_solids = [s for s in info["solids"] if classify_style_kind(s["style"]) == "panel"]
+    if panel_solids:
+        p_zmax = max(s["z_max"] for s in panel_solids)
+        z_top = p_zmax if (z_bot + mm_to_ft(100.0) < p_zmax <= h_top_z + mm_to_ft(20.0)) else h_top_z
+    else:
+        z_top = h_top_z
+
+    width_ft = info["width_ft"]
+    frame_t = info["frame_w_ft"] if (info["frame_w_ft"] is not None) else mm_to_ft(DEFAULT_FRAME_WIDTH_MM)
+    center_ref = info["x_loc"] if (info["x_loc"] is not None) else info["x_center"]
+
+    z_split = info["level_elev"] + info["sill_height"] + info["height_ft"]
+    body_pts = [pt for pt in info["solid_points"] if pt[1] < (z_split - mm_to_ft(30.0))]
+    if body_pts:
+        b_xmin = min(p[0] for p in body_pts)
+        b_xmax = max(p[0] for p in body_pts)
+        body_center = 0.5 * (b_xmin + b_xmax)
+    else:
+        b_xmin = info["x_min"]
+        b_xmax = info["x_max"]
+        body_center = center_ref
+
+    sorted_v = sorted(vert_refs, key=lambda r: (r[0], 0 if r[2] in ("refplane", "frame") else 1, r[1]))
+    unique_v = []
+    for r in sorted_v:
+        if not unique_v or abs(r[0] - unique_v[-1][0]) > mm_to_ft(1.5):
+            unique_v.append(r)
+
+    best_eff = None
+    for i in range(len(unique_v)):
+        xl = unique_v[i][0]
+        for j in range(i + 1, len(unique_v)):
+            xr = unique_v[j][0]
+            diff = abs((xr - xl) - width_ft)
+            if diff <= mm_to_ft(3.0):
+                mid = 0.5 * (xl + xr)
+                off_c = abs(mid - body_center)
+                if off_c <= mm_to_ft(150.0):
+                    score = (off_c, diff)
+                    if best_eff is None or score < best_eff[0]:
+                        best_eff = (score, xl, xr)
+
+    target_xs = []
+    tol_check = mm_to_ft(15.0)
+    if best_eff is not None:
+        eff_l = best_eff[1]
+        eff_r = best_eff[2]
+        if find_nearest_ref(vert_refs, eff_l - hiki_ft, tol_check, prefer_kinds=("refplane", "frame")) is not None:
+            target_xs.append(eff_l)
+        if find_nearest_ref(vert_refs, eff_r + hiki_ft, tol_check, prefer_kinds=("refplane", "frame")) is not None:
+            target_xs.append(eff_r)
+
+    if not target_xs:
+        open_l_est = b_xmin + frame_t
+        open_r_est = b_xmax - frame_t
+        if find_nearest_ref(vert_refs, open_l_est + hiki_ft, tol_check, prefer_kinds=("refplane",)) is not None:
+            target_xs.append(open_l_est + hiki_ft)
+        if find_nearest_ref(vert_refs, open_r_est - hiki_ft, tol_check, prefer_kinds=("refplane",)) is not None:
+            target_xs.append(open_r_est - hiki_ft)
+
+    # Khử trùng tọa độ X gần nhau (< 5mm)
+    dedup_xs = []
+    for tx in target_xs:
+        if all(abs(tx - ux) > mm_to_ft(5.0) for ux in dedup_xs):
+            dedup_xs.append(tx)
+
+    return (z_bot, z_top, dedup_xs) if dedup_xs else None
+
+
+def draw_and_lock_hikinokoshi_lines(view, opening, info, pocket_info, vert_refs, h_top_z, pocket_gs, pt_on_view, front_detail_ids):
+    """Vẽ Detail Line 3HA01-1 tại vị trí 引残し và lock (NewAlignment) vào Reference Plane của parameter đó."""
+    plan = _find_hikinokoshi_line_plan(opening, info, pocket_info, vert_refs, h_top_z)
+    if plan is None:
+        return
+    z_bot, z_top, target_xs = plan
+    if (z_top - z_bot) <= mm_to_ft(10.0):
+        return
+
+    pending_locks = []
+    for tx in target_xs:
+        cands = _collect_lock_candidates(vert_refs, tx, mm_to_ft(20.0))
+        draw_x = cands[0][0] if cands else tx
+        try:
+            p0 = pt_on_view(draw_x, z_bot)
+            p1 = pt_on_view(draw_x, z_top)
+            if p0.DistanceTo(p1) <= mm_to_ft(1.0):
+                continue
+            dline = doc.Create.NewDetailCurve(view, Line.CreateBound(p0, p1))
+            if dline is not None:
+                if pocket_gs is not None:
+                    dline.LineStyle = pocket_gs
+                front_detail_ids.Add(dline.Id)
+                if cands:
+                    pending_locks.append((dline, draw_x, cands))
+        except Exception:
+            continue
+
+    if pending_locks:
+        try:
+            doc.Regenerate()
+        except Exception:
+            pass
+        for dline, draw_x, cands in pending_locks:
+            try:
+                line_ref = dline.GeometryCurve.Reference
+            except Exception:
+                line_ref = None
+            if line_ref is None:
+                continue
+            for cx, prio, kind, cand_ref in cands:
+                if abs(cx - draw_x) > mm_to_ft(2.0):
+                    continue
+                try:
+                    align_dim = doc.Create.NewAlignment(view, cand_ref, line_ref)
+                    if align_dim is not None:
+                        try:
+                            if not align_dim.IsLocked:
+                                align_dim.IsLocked = True
+                        except Exception:
+                            pass
+                        break
+                except Exception:
+                    continue
+
+
 # ==============================================================================
 # XỬ LÝ TỪNG SECTION VIEW
 # ==============================================================================
@@ -1689,6 +1897,7 @@ def process_section_view(
     door_houki_sym,
     window_tag_sym,
     window_houki_sym,
+    dim_position=DIM_POS_ABOVE_CEILING,
 ):
     opening = get_target_opening(view)
     if not opening:
@@ -1827,9 +2036,9 @@ def process_section_view(
     except Exception:
         pass
 
-    # 4. VẼ THÊM LINE NÉT 3HA01-1 KHỚP KHUNG LÙA ÂM TƯỜNG (CỬA 引込)
+    # 4. VẼ THÊM LINE NÉT 3HA01-1 KHỚP KHUNG LÙA ÂM TƯỜNG (CỬA 引込) & ĐƯỜNG 引残し (LOCK VÀO PARAMETER)
+    pocket_gs = doc.GetElement(pocket_line_id) if pocket_line_id != ElementId.InvalidElementId else None
     if pocket_info and pocket_info["pocket_segments"]:
-        pocket_gs = doc.GetElement(pocket_line_id) if pocket_line_id != ElementId.InvalidElementId else None
         for (x0, z0), (x1, z1) in pocket_info["pocket_segments"]:
             try:
                 p0 = pt_on_view(x0, z0)
@@ -1844,6 +2053,14 @@ def process_section_view(
             except Exception:
                 continue
 
+    vert_refs = []
+    horiz_refs = []
+    if cw_info is None:
+        vert_refs, horiz_refs = collect_opening_refs(opening, view)
+        draw_and_lock_hikinokoshi_lines(
+            view, opening, info, pocket_info, vert_refs, h_top_z, pocket_gs, pt_on_view, front_detail_ids
+        )
+
     if front_detail_ids.Count > 0:
         try:
             DetailElementOrderUtils.BringToFront(doc, view, front_detail_ids)
@@ -1856,8 +2073,12 @@ def process_section_view(
 
     has_two_h_dims = False
     created_multi_dims = []
-    dim_w1_z = ceiling_z + dim_first_off
-    dim_w2_z = dim_w1_z + dim_step
+    if dim_position == DIM_POS_BELOW_LEVEL:
+        dim_w1_z = level_elev - dim_first_off
+        dim_w2_z = dim_w1_z - dim_step
+    else:
+        dim_w1_z = ceiling_z + dim_first_off
+        dim_w2_z = dim_w1_z + dim_step
     dim_h2_x = x_min - dim_first_off
     dim_h1_x = dim_h2_x - dim_step
 
@@ -1916,7 +2137,6 @@ def process_section_view(
                 created_multi_dims.append(dim_cw_h2)
     else:
         # 5B. DIMENSION CHO CỬA ĐI / CỬA SỔ ĐỘC LẬP
-        vert_refs, horiz_refs = collect_opening_refs(opening, view)
         h_bot_z = level_elev + info["sill_height"]
         ref_h_bot, ref_h_top = get_vertical_opening_refs(opening, horiz_refs, h_bot_z, h_top_z)
 
@@ -1999,7 +2219,8 @@ def process_section_view(
     houki_sym = door_houki_sym if is_door else window_houki_sym
 
     tag_x = x_min - paper_mm_to_ft(TAG_STD_DX_PAPER_MM, view)
-    if has_two_h_dims:
+    has_two_top_dims = has_two_h_dims and (dim_position != DIM_POS_BELOW_LEVEL)
+    if has_two_top_dims:
         dz_paper = TAG_STD_DZ_2DIM_DOOR_PAPER_MM if is_door else TAG_STD_DZ_2DIM_WIN_PAPER_MM
     else:
         dz_paper = TAG_STD_DZ_1DIM_PAPER_MM
@@ -2244,6 +2465,14 @@ class TateguTagSettingsWindow(forms.WPFWindow):
             WINDOW_TAG_FAMILY, WINDOW_HOUKI_TAG_TYPE, fallback_first=False
         )
 
+        saved_dim_pos = to_unicode(saved_cfg.get("dim_position")).strip()
+        if saved_dim_pos == DIM_POS_BELOW_LEVEL:
+            self.rb_dim_below_level.IsChecked = True
+            self.rb_dim_above_ceiling.IsChecked = False
+        else:
+            self.rb_dim_above_ceiling.IsChecked = True
+            self.rb_dim_below_level.IsChecked = False
+
     def _bind_tag_combo(self, combo, choices, saved_label, is_same_project, def_fam, def_typ, fallback_first=True):
         combo.Items.Clear()
         for lbl, _ in choices:
@@ -2265,6 +2494,8 @@ class TateguTagSettingsWindow(forms.WPFWindow):
         w_lbl = to_unicode(self.cb_window_tag.SelectedItem) if self.cb_window_tag.SelectedItem else NONE_TAG_LABEL
         wh_lbl = to_unicode(self.cb_window_houki_tag.SelectedItem) if self.cb_window_houki_tag.SelectedItem else NONE_TAG_LABEL
 
+        dim_position = DIM_POS_BELOW_LEVEL if bool(self.rb_dim_below_level.IsChecked) else DIM_POS_ABOVE_CEILING
+
         return {
             "door_label": d_lbl,
             "door_houki_label": dh_lbl,
@@ -2274,6 +2505,7 @@ class TateguTagSettingsWindow(forms.WPFWindow):
             "door_houki_sym": self.door_map.get(dh_lbl),
             "window_sym": self.win_map.get(w_lbl),
             "window_houki_sym": self.win_map.get(wh_lbl),
+            "dim_position": dim_position,
         }
 
 
@@ -2289,6 +2521,7 @@ def show_tag_selection_dialog(sections, sample_openings):
             "door_houki_sym": get_tag_symbol(BuiltInCategory.OST_DoorTags, DOOR_TAG_FAMILY, DOOR_HOUKI_TAG_TYPE),
             "window_sym": get_tag_symbol(BuiltInCategory.OST_WindowTags, WINDOW_TAG_FAMILY, WINDOW_TAG_TYPE),
             "window_houki_sym": get_tag_symbol(BuiltInCategory.OST_WindowTags, WINDOW_TAG_FAMILY, WINDOW_HOUKI_TAG_TYPE),
+            "dim_position": DIM_POS_ABOVE_CEILING,
         }
 
     dlg = TateguTagSettingsWindow(
@@ -2306,6 +2539,7 @@ def show_tag_selection_dialog(sections, sample_openings):
         "door_houki_tag": res["door_houki_label"],
         "window_tag": res["window_label"],
         "window_houki_tag": res["window_houki_label"],
+        "dim_position": res["dim_position"],
     })
     return res
 
@@ -2344,6 +2578,7 @@ def main():
     door_houki_sym = tag_cfg.get("door_houki_sym")
     window_tag_sym = tag_cfg.get("window_sym")
     window_houki_sym = tag_cfg.get("window_houki_sym")
+    dim_position = tag_cfg.get("dim_position") or DIM_POS_ABOVE_CEILING
 
     missing = []
     if not hasattr(FilledRegion, "CreateMaskingRegion") and not fallback_region_type:
@@ -2385,6 +2620,7 @@ def main():
                     door_houki_sym,
                     window_tag_sym,
                     window_houki_sym,
+                    dim_position=dim_position,
                 )
                 if ok:
                     success_count += 1

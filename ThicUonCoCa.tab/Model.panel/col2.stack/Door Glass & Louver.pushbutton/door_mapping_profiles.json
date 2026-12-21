@@ -1,0 +1,59 @@
+{
+  "dドア_D5s-G_片引_ガラス_上部ガラス": {
+    "features": {
+      "main:glass": {
+        "height": "", 
+        "offset_bottom": "type:ガラス下", 
+        "offset_left": "type:スリット左", 
+        "offset_right": "", 
+        "offset_top": "type:ガラス上", 
+        "visible": "instance:ガラス表示", 
+        "width": "type:スリット幅"
+      }
+    }
+  }, 
+  "dドア_D7s-G_片引_ガラスガラリ_上部ガラス": {
+    "features": {
+      "main:glass": {
+        "height": "", 
+        "offset_bottom": "type:ガラス下", 
+        "offset_left": "", 
+        "offset_right": "type:スリット左", 
+        "offset_top": "type:ガラス上", 
+        "visible": "instance:ガラス表示", 
+        "width": "type:スリット幅"
+      }, 
+      "main:louver": {
+        "height": "type:ガラリ高", 
+        "offset_bottom": "type:ガラリ下", 
+        "offset_left": "", 
+        "offset_right": "type:スリット左", 
+        "offset_top": "", 
+        "visible": "", 
+        "width": "type:スリット幅"
+      }
+    }
+  }, 
+  "dドア_HD7s_ハンガー_片引_ガラスガラリ": {
+    "features": {
+      "main:glass": {
+        "height": "", 
+        "offset_bottom": "type:ガラス下", 
+        "offset_left": "type:ガラス左", 
+        "offset_right": "type:ガラス右", 
+        "offset_top": "type:ガラス上", 
+        "visible": "instance:ガラス表示", 
+        "width": ""
+      }, 
+      "main:louver": {
+        "height": "type:ガラリ高", 
+        "offset_bottom": "type:ガラリ下", 
+        "offset_left": "type:ガラリ左", 
+        "offset_right": "type:ガラリ右", 
+        "offset_top": "", 
+        "visible": "", 
+        "width": ""
+      }
+    }
+  }
+}
