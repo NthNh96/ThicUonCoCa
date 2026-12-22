@@ -2,9 +2,18 @@
 __title__ = "Layout"
 __doc__ = (
     u"Tự động sắp xếp các Viewport được chọn nằm gọn trong khung viền trong của Sheet, "
-    u"lấy view trên cùng bên trái có mép trái Crop View cách khung trong 68mm làm chuẩn, "
+    u"lấy view trên cùng bên trái có mép trái Crop View cách khung trong theo khoảng cách nhập vào làm chuẩn, "
     u"căn thẳng cột theo mép trái Crop View, căn thẳng hàng ngang và căn thẳng tên Viewport."
 )
+
+import clr
+
+clr.AddReference("PresentationFramework")
+clr.AddReference("PresentationCore")
+clr.AddReference("WindowsBase")
+
+from System.Windows import ResizeMode, SizeToContent, Window, WindowStartupLocation
+from System.Windows.Markup import XamlReader
 
 from Autodesk.Revit.DB import (
     BuiltInCategory,
@@ -40,15 +49,17 @@ from Autodesk.Revit.DB import (
 )
 from Autodesk.Revit.Exceptions import OperationCanceledException
 from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
-from pyrevit import forms, revit
+from pyrevit import forms, revit, script
 
 doc = revit.doc
 uidoc = revit.uidoc
 
+CONFIG_FIRST_LEFT_MM_KEY = "layout_first_crop_left_mm"
+
 # ==============================================================================
 # THÔNG SỐ CHUẨN LAYOUT TRÊN KHỔ GIẤY (mm trên Sheet)
 # ==============================================================================
-FIRST_CROP_LEFT_FROM_INNER_FRAME_MM = 68.0  # Mép trái Crop View đầu tiên cách khung trong 68mm
+FIRST_CROP_LEFT_FROM_INNER_FRAME_MM = 68.0  # Giá trị mặc định: mép trái Crop View đầu tiên cách khung trong 68mm
 FALLBACK_FRAME_MARGIN_MM = 10.0             # Lề dự phòng nếu không đọc được viền trong TitleBlock
 RIGHT_INNER_PADDING_MM = 1.5                # Cách mép phải vùng vẽ tối thiểu 1.5mm
 TOP_BOTTOM_MAX_PADDING_MM = 8.0             # Lề trên/dưới tối đa trong khung trong
@@ -67,6 +78,111 @@ DEFAULT_GRID_BUBBLE_DIAMETER_MM = 3.2       # Đường kính dự phòng của 
 
 MOVE_EPSILON_FT = 1e-5
 ALIGN_TOL_FT = 1e-3  # ~0.3 mm
+
+XAML_OFFSET_DIALOG = u"""
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      Margin="16"
+      Width="340">
+    <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="10"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="16"/>
+        <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+
+    <TextBlock Grid.Row="0"
+               Text="Khoảng cách mép trái Crop View đầu tiên đến khung trong (mm):"
+               TextWrapping="Wrap"
+               FontSize="12.5"
+               FontWeight="SemiBold"/>
+
+    <TextBox Grid.Row="2"
+             x:Name="txtOffset"
+             Height="28"
+             FontSize="13"
+             Padding="6,3"
+             VerticalContentAlignment="Center"/>
+
+    <StackPanel Grid.Row="4"
+                Orientation="Horizontal"
+                HorizontalAlignment="Right">
+        <Button x:Name="btnCancel"
+                Content="Hủy"
+                Width="78"
+                Height="28"
+                Margin="0,0,8,0"
+                IsCancel="True"/>
+        <Button x:Name="btnOk"
+                Content="OK"
+                Width="86"
+                Height="28"
+                IsDefault="True"/>
+    </StackPanel>
+</Grid>
+"""
+
+
+class LayoutLeftOffsetWindow(Window):
+    def __init__(self, default_mm=FIRST_CROP_LEFT_FROM_INNER_FRAME_MM):
+        self.Title = u"Layout"
+        self.SizeToContent = SizeToContent.WidthAndHeight
+        self.WindowStartupLocation = WindowStartupLocation.CenterScreen
+        self.ResizeMode = ResizeMode.NoResize
+        self.Topmost = True
+
+        root = XamlReader.Parse(XAML_OFFSET_DIALOG)
+        self.Content = root
+
+        self.txt_offset = root.FindName("txtOffset")
+        self.btn_ok = root.FindName("btnOk")
+        self.btn_cancel = root.FindName("btnCancel")
+
+        self.txt_offset.Text = u"{:g}".format(float(default_mm))
+        self.txt_offset.SelectAll()
+        self.txt_offset.Focus()
+
+        self.btn_ok.Click += self.on_ok
+        self.btn_cancel.Click += self.on_cancel
+
+        self.offset_mm = None
+        self.confirmed = False
+
+    def on_ok(self, sender, args):
+        raw = (self.txt_offset.Text or u"").strip().replace(u",", u".")
+        try:
+            val = float(raw)
+        except ValueError:
+            forms.alert(
+                u"Vui lòng nhập một giá trị số hợp lệ (mm).",
+                title=u"Layout",
+            )
+            return
+
+        if val < 0.0:
+            forms.alert(
+                u"Khoảng cách phải lớn hơn hoặc bằng 0.",
+                title=u"Layout",
+            )
+            return
+
+        self.offset_mm = val
+        self.confirmed = True
+        self.Close()
+
+    def on_cancel(self, sender, args):
+        self.confirmed = False
+        self.Close()
+
+
+def parse_config_float(val, default_val):
+    if val is None:
+        return float(default_val)
+    try:
+        return float(str(val).strip().replace(",", "."))
+    except Exception:
+        return float(default_val)
 
 
 def eid_int(eid):
@@ -2092,16 +2208,16 @@ def _build_global_column_layout(rows, anchor_x, frame):
     return final_rows_x
 
 
-def compute_layout(items, frame):
+def compute_layout(items, frame, first_crop_left_mm=FIRST_CROP_LEFT_FROM_INNER_FRAME_MM):
     """
     Tính tọa độ đích cho từng Viewport và từng hàng:
     1. Giữ nguyên chính xác số hàng và các view trong mỗi hàng (KHÔNG BAO GIỜ tự ý xuống hàng).
-    2. Mép trái Crop View cột 0 = frame["inner_left"] + 68 mm (nếu có TitleBlock).
+    2. Mép trái Crop View cột 0 = frame["inner_left"] + first_crop_left_mm (nếu có TitleBlock).
     3. Tính hệ cột toàn cục trên tất cả các hàng, đặt cột cuối sao cho điểm đầu mút Level bên phải
        của view rộng nhất cột cuối chạm 0 vào draw_right, chia đều khoảng cách giữa các cột.
        Trường hợp bất đắc dĩ view nào không thể thẳng cột thì linh động xếp chạm 0 vào draw_right.
     4. Trục Y: phân bố toàn bộ các hàng nằm trọn trong [inner_bottom, inner_top],
-       cân bằng khoảng trống trên cùng = dưới cùng, đã tính đủ chỗ cho View Title.
+       theo tỷ lệ 1/2 : 1 : 1/2 tính từ mép trên Crop View và mép dưới Bubble Grid.
     Trả về: (placements_dict, placed_rows)
     """
     initial_rows = group_items_into_rows(items)
@@ -2109,7 +2225,7 @@ def compute_layout(items, frame):
         return {}, []
 
     if frame is not None:
-        anchor_x = frame["inner_left"] + mm_to_ft(FIRST_CROP_LEFT_FROM_INNER_FRAME_MM)
+        anchor_x = frame["inner_left"] + mm_to_ft(first_crop_left_mm)
         right_limit = frame["draw_right"]
     else:
         anchor_x = initial_rows[0][0].crop_min_x
@@ -2281,6 +2397,20 @@ def run():
             )
         return
 
+    config = script.get_config()
+    saved_offset_mm = parse_config_float(
+        getattr(config, CONFIG_FIRST_LEFT_MM_KEY, FIRST_CROP_LEFT_FROM_INNER_FRAME_MM),
+        FIRST_CROP_LEFT_FROM_INNER_FRAME_MM,
+    )
+
+    win = LayoutLeftOffsetWindow(default_mm=saved_offset_mm)
+    win.ShowDialog()
+    if not win.confirmed or win.offset_mm is None:
+        return
+
+    setattr(config, CONFIG_FIRST_LEFT_MM_KEY, win.offset_mm)
+    script.save_config()
+
     frame = get_sheet_inner_frame(active_view)
     bubble_diam_map = collect_grid_bubble_diameters(vps)
 
@@ -2290,7 +2420,9 @@ def run():
         items = build_viewport_items(
             vps, allow_subtx_fallback=True, bubble_diam_map=bubble_diam_map
         )
-        placements, placed_rows = compute_layout(items, frame)
+        placements, placed_rows = compute_layout(
+            items, frame, first_crop_left_mm=win.offset_mm
+        )
 
         for item, (target_x, target_y) in placements.items():
             dx = target_x - item.crop_min_x

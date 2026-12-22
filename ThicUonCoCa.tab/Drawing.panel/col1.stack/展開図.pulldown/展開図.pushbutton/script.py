@@ -610,6 +610,40 @@ def get_line_style_by_name(name):
     return None
 
 
+def get_invisible_line_style():
+    """Lấy GraphicsStyle <Invisible lines> (tương thích cả Revit tiếng Anh & tiếng Nhật <非表示線>)."""
+    try:
+        if hasattr(FilledRegion, "GetValidLineStyleIdsForFilledRegion"):
+            for gid in FilledRegion.GetValidLineStyleIdsForFilledRegion(doc):
+                gs = doc.GetElement(gid)
+                if isinstance(gs, DB.GraphicsStyle) and gs.GraphicsStyleCategory:
+                    if eid_int(gs.GraphicsStyleCategory.Id) == int(BuiltInCategory.OST_InvisibleLines):
+                        return gs
+    except Exception:
+        pass
+    try:
+        cat_inv = doc.Settings.Categories.get_Item(BuiltInCategory.OST_InvisibleLines)
+        if cat_inv:
+            gs = cat_inv.GetGraphicsStyle(GraphicsStyleType.Projection)
+            if gs:
+                return gs
+    except Exception:
+        pass
+    for nm in (u"<Invisible lines>", u"<非表示線>", u"Invisible lines"):
+        gs = get_line_style_by_name(nm)
+        if gs:
+            return gs
+    try:
+        for gs in FilteredElementCollector(doc).OfClass(DB.GraphicsStyle).ToElements():
+            if gs.GraphicsStyleType == GraphicsStyleType.Projection:
+                gn = get_el_name(gs)
+                if u"Invisible" in gn or u"非表示" in gn:
+                    return gs
+    except Exception:
+        pass
+    return None
+
+
 def normalize_spaces(s):
     return u" ".join(to_unicode(s).replace(u"\u3000", u" ").split())
 
@@ -780,10 +814,15 @@ def get_view_level_z(view, elems):
     level_pairs.sort(key=lambda item: item[0])
 
     if elems and level_pairs:
-        uvws = [get_el_bb_uv(view, w, prefer_view=True) for w in elems]
-        uvws = [u for u in uvws if u]
+        uvws = []
+        for w in elems:
+            u_bb = get_el_bb_uv(view, w, prefer_view=True)
+            if u_bb is None:
+                u_bb = get_el_bb_uv(view, w, prefer_view=False)
+            if u_bb is not None:
+                uvws.append(u_bb)
         if uvws:
-            z_min_world = min(point_from_uv(view, 0.0, u[2], 0.0).Z for u in uvws)
+            z_min_world = min([point_from_uv(view, 0.0, u[2], 0.0).Z for u in uvws])
             candidates = [lp for lp in level_pairs if lp[0] <= z_min_world + mm_to_ft(50)]
             if candidates:
                 return candidates[-1][0], candidates[-1][1]
@@ -1821,6 +1860,137 @@ def get_element_orientation_and_bounds(view, el):
     return (vu_min, vu_max, vv_min, vv_max, w_min, w_max), is_cut_by_view
 
 
+def is_room_sep_el(el):
+    if el is None:
+        return False
+    try:
+        cat = el.Category
+        if cat and eid_int(cat.Id) == int(BuiltInCategory.OST_RoomSeparationLines):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def collect_cut_room_separators(view):
+    """
+    Thu thập các đường Room Separation Line (OST_RoomSeparationLines, cả Host & Link)
+    vuông góc mặt cắt và thực sự bị đường cắt của Elevation view cắt qua (hỗ trợ cả Split Segment).
+    Trả về (cut_rs_items, perp_rs_items) dạng [(el, uvw), ...].
+    """
+    rs_elems = []
+    try:
+        for e in FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_RoomSeparationLines).WhereElementIsNotElementType().ToElements():
+            try:
+                if e.IsHidden(view):
+                    continue
+            except Exception:
+                pass
+            rs_elems.append(e)
+    except Exception:
+        pass
+
+    if _ACTIVE_LINK_CTXS:
+        for ctx in _ACTIVE_LINK_CTXS:
+            try:
+                for e in FilteredElementCollector(ctx["link_doc"]).OfCategory(BuiltInCategory.OST_RoomSeparationLines).WhereElementIsNotElementType().ToElements():
+                    register_el_ctx(e, ctx)
+                    rs_elems.append(e)
+            except Exception:
+                continue
+
+    if not rs_elems:
+        return [], []
+
+    crop_uv = None
+    if view.CropBoxActive and view.CropBox:
+        crop_uv = get_bb_corners_uv(view, view.CropBox)
+    if crop_uv is not None:
+        c_umin, c_umax, c_vmin, c_vmax, _, _ = crop_uv
+        cut_planes = get_view_cut_plane_segments(view, c_umin - mm_to_ft(200.0), c_umax + mm_to_ft(200.0))
+    else:
+        c_umin, c_umax, c_vmin, c_vmax = None, None, None, None
+        cut_planes = [(-1e6, 1e6, 0.0)]
+
+    gen_lvl_z = None
+    try:
+        if view.GenLevel and eid_int(view.GenLevel.Id) > 0:
+            lvl_obj = doc.GetElement(view.GenLevel.Id)
+            if isinstance(lvl_obj, DB.Level):
+                gen_lvl_z = lvl_obj.Elevation
+    except Exception:
+        gen_lvl_z = None
+
+    v_dir = view.ViewDirection.Normalize()
+    cut_rs_items = []
+    perp_rs_items = []
+
+    for rs in rs_elems:
+        crv = None
+        try:
+            if hasattr(rs, "GeometryCurve") and rs.GeometryCurve is not None:
+                crv = rs.GeometryCurve
+            elif isinstance(rs.Location, DB.LocationCurve):
+                crv = rs.Location.Curve
+        except Exception:
+            crv = None
+        if not isinstance(crv, DB.Line):
+            continue
+
+        el_tf = get_el_tf(rs)
+        has_tf = (el_tf is not None and not el_tf.IsIdentity)
+        p0 = el_tf.OfPoint(crv.GetEndPoint(0)) if has_tf else crv.GetEndPoint(0)
+        p1 = el_tf.OfPoint(crv.GetEndPoint(1)) if has_tf else crv.GetEndPoint(1)
+
+        d_xy = XYZ(p1.X - p0.X, p1.Y - p0.Y, 0.0)
+        if d_xy.GetLength() < mm_to_ft(20.0):
+            continue
+        d_xy = d_xy.Normalize()
+        if abs(d_xy.DotProduct(v_dir)) <= 0.7:
+            continue
+
+        z_rs = 0.5 * (p0.Z + p1.Z)
+        v_rs = view_coords(view, XYZ(0.0, 0.0, z_rs))[1]
+        if gen_lvl_z is not None and abs(z_rs - gen_lvl_z) > mm_to_ft(1500.0):
+            continue
+        if crop_uv is not None:
+            if v_rs < c_vmin - mm_to_ft(500.0) or v_rs > c_vmax + mm_to_ft(500.0):
+                continue
+
+        u0, _, w0 = view_coords(view, p0)
+        u1, _, w1 = view_coords(view, p1)
+        u_min_rs, u_max_rs = min(u0, u1), max(u0, u1)
+        w_min_rs, w_max_rs = min(w0, w1), max(w0, w1)
+
+        if crop_uv is not None:
+            if u_max_rs < c_umin - mm_to_ft(200.0) or u_min_rs > c_umax + mm_to_ft(200.0):
+                continue
+
+        matched_cut = False
+        for seg_u0, seg_u1, seg_w in cut_planes:
+            if w_min_rs <= seg_w + mm_to_ft(20.0) and w_max_rs >= seg_w - mm_to_ft(20.0):
+                if abs(w1 - w0) > 1e-6:
+                    t = (seg_w - w0) / (w1 - w0)
+                    t = max(0.0, min(1.0, t))
+                    u_cut = u0 + t * (u1 - u0)
+                else:
+                    u_cut = 0.5 * (u0 + u1)
+                if seg_u0 - mm_to_ft(200.0) <= u_cut <= seg_u1 + mm_to_ft(200.0):
+                    uvw = (u_cut, u_cut, v_rs, v_rs + mm_to_ft(2400.0), w_min_rs, w_max_rs)
+                    cut_rs_items.append((rs, uvw))
+                    matched_cut = True
+                    break
+
+        if not matched_cut:
+            max_cut_w = max([cp[2] for cp in cut_planes])
+            if w_min_rs <= max_cut_w + mm_to_ft(20.0):
+                u_mid = 0.5 * (u0 + u1)
+                uvw = (u_mid, u_mid, v_rs, v_rs + mm_to_ft(2400.0), w_min_rs, w_max_rs)
+                perp_rs_items.append((rs, uvw))
+
+    return cut_rs_items, perp_rs_items
+
+
 def step1_find_cut_walls_and_parts(view):
     walls_in_view = [
         e for e in collect_cat_in_view(view, BuiltInCategory.OST_Walls)
@@ -1833,7 +2003,7 @@ def step1_find_cut_walls_and_parts(view):
 
     all_elems = walls_in_view + parts_in_view
     cut_basic_tall = []
-    cut_items = []
+    cut_wall_items = []
     perp_items = []
 
     for el in all_elems:
@@ -1851,14 +2021,40 @@ def step1_find_cut_walls_and_parts(view):
             continue
         perp_items.append((el, uvw))
         if is_cut:
-            cut_items.append((el, uvw))
+            cut_wall_items.append((el, uvw))
             if (uvw[3] - uvw[2]) >= mm_to_ft(1000.0):
                 cut_basic_tall.append((el, uvw))
 
-    if len(cut_basic_tall) >= 2:
-        cut_items = cut_basic_tall
-    elif len(cut_items) < 2 and len(perp_items) >= 2:
-        cut_items = perp_items
+    primary_walls = cut_basic_tall if cut_basic_tall else cut_wall_items
+    cut_rs_items, perp_rs_items = collect_cut_room_separators(view)
+
+    # Loại bỏ Room Separator nằm trùng lên tường/Part cắt thực (trong phạm vi 150mm) để luôn ưu tiên tường thực
+    filtered_cut_rs = []
+    for rs_el, rs_uvw in cut_rs_items:
+        u_rs = rs_uvw[0]
+        overlaps_wall = False
+        for _, w_uvw in primary_walls:
+            if w_uvw[0] - mm_to_ft(150.0) <= u_rs <= w_uvw[1] + mm_to_ft(150.0):
+                overlaps_wall = True
+                break
+        if not overlaps_wall:
+            filtered_cut_rs.append((rs_el, rs_uvw))
+
+    combined_cut = primary_walls + filtered_cut_rs
+    if len(combined_cut) >= 2:
+        cut_items = combined_cut
+    else:
+        filtered_perp_rs = []
+        for rs_el, rs_uvw in perp_rs_items:
+            u_rs = rs_uvw[0]
+            overlaps_wall = False
+            for _, w_uvw in perp_items:
+                if w_uvw[0] - mm_to_ft(150.0) <= u_rs <= w_uvw[1] + mm_to_ft(150.0):
+                    overlaps_wall = True
+                    break
+            if not overlaps_wall:
+                filtered_perp_rs.append((rs_el, rs_uvw))
+        cut_items = perp_items + filtered_cut_rs + filtered_perp_rs
 
     return cut_items, len(walls_in_view), len(parts_in_view)
 
@@ -1867,8 +2063,14 @@ def step2_find_two_outer_cut_walls_near_crop(view, cut_items):
     crop = view.CropBox if view.CropBoxActive else None
     if crop:
         c_u_min, c_u_max, _, _, _, _ = get_bb_corners_uv(view, crop)
-        left_el, left_uvw = min(cut_items, key=lambda x: abs(x[1][0] - c_u_min))
-        right_el, right_uvw = min(cut_items, key=lambda x: abs(x[1][1] - c_u_max))
+        left_el, left_uvw = min(
+            cut_items,
+            key=lambda x: (abs(x[1][0] - c_u_min) + (mm_to_ft(50.0) if is_room_sep_el(x[0]) else 0.0))
+        )
+        right_el, right_uvw = min(
+            cut_items,
+            key=lambda x: (abs(x[1][1] - c_u_max) + (mm_to_ft(50.0) if is_room_sep_el(x[0]) else 0.0))
+        )
 
         if left_uvw[0] >= right_uvw[1] - mm_to_ft(20):
             left_el, left_uvw = min(cut_items, key=lambda x: x[1][0])
@@ -1991,15 +2193,13 @@ def build_stepped_inner_loop(view, u_left, u_right, floor_segs, ceiling_segs):
 def step3_4_5_build_inner_and_outer_loops(view, left_b, right_b, level_z, floor_segs, ceiling_segs):
     u1 = left_b[0]
     u2 = right_b[1]
-    min_floor_z = min([level_z] + [fs["z"] for fs in floor_segs])
-    max_ceil_z = max(cs["z"] for cs in ceiling_segs)
+    max_ceil_z = max([cs["z"] for cs in ceiling_segs])
 
-    _, v4, _ = view_coords(view, XYZ(view.Origin.X, view.Origin.Y, min_floor_z))
+    # Mép dưới Masking Region trùng với Level (không giật cấp theo sàn), mép trên trùng với trần cao nhất bị cắt qua
+    _, v4, _ = view_coords(view, XYZ(view.Origin.X, view.Origin.Y, level_z))
     _, v3, _ = view_coords(view, XYZ(view.Origin.X, view.Origin.Y, max_ceil_z))
 
-    inner_loop = build_stepped_inner_loop(view, u1, u2, floor_segs, ceiling_segs)
-    if not inner_loop:
-        inner_loop = build_rect_loop(view, u1, u2, v4, v3)
+    inner_loop = build_rect_loop(view, u1, u2, v4, v3)
     if not inner_loop:
         return None
 
@@ -2028,8 +2228,19 @@ def step3_4_5_build_inner_and_outer_loops(view, left_b, right_b, level_z, floor_
 
 
 # ==============================================================================
-# TẠO MASKING REGION 2 BIÊN DẠNG, LINE STYLE MẶC ĐỊNH 0-3
+# TẠO MASKING REGION 2 BIÊN DẠNG, LINE STYLE MẶC ĐỊNH 0-3 (HỖ TRỢ <Invisible lines> PHÍA ROOM SEPARATOR)
 # ==============================================================================
+class _SilentSketchFailures(DB.IFailuresPreprocessor):
+    def PreprocessFailures(self, failuresAccessor):
+        try:
+            for fm in failuresAccessor.GetFailureMessages():
+                if fm.GetSeverity() == DB.FailureSeverity.Warning:
+                    failuresAccessor.DeleteWarning(fm)
+        except Exception:
+            pass
+        return DB.FailureProcessingResult.Continue
+
+
 def create_masking_region_with_two_loops(view, inner_loop, outer_loop, mask_line_style):
     if not inner_loop or not outer_loop:
         return None
@@ -2052,6 +2263,157 @@ def create_masking_region_with_two_loops(view, inner_loop, outer_loop, mask_line
         except Exception:
             pass
     return region
+
+
+def _set_curve_el_linestyle(ce, style_obj):
+    try:
+        ce.LineStyle = style_obj
+        return True
+    except Exception:
+        pass
+    try:
+        p = ce.get_Parameter(BuiltInParameter.BUILDING_CURVE_GSTYLE)
+        if p and not p.IsReadOnly:
+            p.Set(style_obj.Id)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def apply_invisible_edges_to_masking_region(view, region, invisible_us, v_bottom, v_top, invisible_style, centerline_ids=None):
+    """
+    Đổi LineStyle của cạnh đứng phía Room Separator trên vòng trong của Masking Region sang <Invisible lines>.
+    Chạy sau khi đóng Transaction chính (nằm trong cùng TransactionGroup) để hỗ trợ SketchEditScope (Revit 2022+).
+    """
+    if region is None or not region.IsValidObject or not invisible_us or invisible_style is None:
+        return
+
+    sketch_id = None
+    try:
+        if hasattr(region, "SketchId") and region.SketchId and eid_int(region.SketchId) > 0:
+            sketch_id = region.SketchId
+    except Exception:
+        sketch_id = None
+    if sketch_id is None:
+        try:
+            s_ids = region.GetDependentElements(DB.ElementClassFilter(DB.Sketch))
+            if s_ids:
+                for sid in s_ids:
+                    sketch_id = sid
+                    break
+        except Exception:
+            pass
+
+    curve_ids = []
+    seen_cids = set()
+    if sketch_id is not None:
+        try:
+            sk = doc.GetElement(sketch_id)
+            if sk is not None and hasattr(sk, "GetAllElements"):
+                for cid in sk.GetAllElements():
+                    el_c = doc.GetElement(cid)
+                    if isinstance(el_c, DB.CurveElement) and eid_int(cid) not in seen_cids:
+                        seen_cids.add(eid_int(cid))
+                        curve_ids.append(cid)
+        except Exception:
+            pass
+    try:
+        dep_cids = region.GetDependentElements(DB.ElementClassFilter(DB.CurveElement))
+        if dep_cids:
+            for cid in dep_cids:
+                if eid_int(cid) not in seen_cids:
+                    seen_cids.add(eid_int(cid))
+                    curve_ids.append(cid)
+    except Exception:
+        pass
+
+    tol_u = mm_to_ft(20.0)
+    tol_v = mm_to_ft(30.0)
+    target_cids = []
+    for cid in curve_ids:
+        ce = doc.GetElement(cid)
+        if not isinstance(ce, DB.CurveElement):
+            continue
+        crv = None
+        try:
+            crv = ce.GeometryCurve
+        except Exception:
+            crv = None
+        if crv is None:
+            continue
+        p0 = crv.GetEndPoint(0)
+        p1 = crv.GetEndPoint(1)
+        u0, v0, _ = view_coords(view, p0)
+        u1, v1, _ = view_coords(view, p1)
+        # Chỉ lấy cạnh đứng thuộc vòng trong (trùng U với Room Separator và cao độ nằm trong [v_bottom, v_top])
+        if abs(u0 - u1) > tol_u or abs(v1 - v0) <= mm_to_ft(50.0):
+            continue
+        if min(v0, v1) < v_bottom - tol_v or max(v0, v1) > v_top + tol_v:
+            continue
+        um_e = 0.5 * (u0 + u1)
+        for tu in invisible_us:
+            if abs(um_e - tu) <= tol_u:
+                target_cids.append(cid)
+                break
+
+    if not target_cids:
+        return
+
+    updated = False
+    if hasattr(DB, "SketchEditScope") and sketch_id is not None:
+        ses = None
+        try:
+            ses = DB.SketchEditScope(doc, u"Ẩn cạnh Room Separator trên Masking Region")
+            can_edit = True
+            if hasattr(ses, "IsSketchEditingSupported"):
+                can_edit = ses.IsSketchEditingSupported(sketch_id)
+            if can_edit:
+                ses.Start(sketch_id)
+                tx = DB.Transaction(doc, u"Đặt <Invisible lines> cho cạnh Room Separator")
+                tx.Start()
+                try:
+                    for cid in target_cids:
+                        ce = doc.GetElement(cid)
+                        if isinstance(ce, DB.CurveElement):
+                            if _set_curve_el_linestyle(ce, invisible_style):
+                                updated = True
+                    tx.Commit()
+                except Exception:
+                    if tx.HasStarted():
+                        tx.RollBack()
+                    raise
+                ses.Commit(_SilentSketchFailures())
+        except Exception:
+            try:
+                if ses is not None and ses.IsActive:
+                    ses.Cancel()
+            except Exception:
+                pass
+
+    if not updated:
+        tx = DB.Transaction(doc, u"Đặt <Invisible lines> cho cạnh Room Separator")
+        tx.Start()
+        try:
+            for cid in target_cids:
+                ce = doc.GetElement(cid)
+                if isinstance(ce, DB.CurveElement):
+                    _set_curve_el_linestyle(ce, invisible_style)
+            tx.Commit()
+        except Exception:
+            if tx.HasStarted():
+                tx.RollBack()
+
+    # Đảm bảo đường 1TS02-1 luôn nằm trên cùng sau khi chỉnh Sketch của Masking Region
+    if centerline_ids is not None and centerline_ids.Count > 0:
+        tx_ord = DB.Transaction(doc, u"Đưa 1TS02-1 lên trên cùng")
+        tx_ord.Start()
+        try:
+            DetailElementOrderUtils.BringToFront(doc, view, centerline_ids)
+            tx_ord.Commit()
+        except Exception:
+            if tx_ord.HasStarted():
+                tx_ord.RollBack()
 
 
 # ==============================================================================
@@ -4756,40 +5118,41 @@ def process_elevation(
     cut_items, n_walls, n_parts = step1_find_cut_walls_and_parts(view)
     if len(cut_items) < 2:
         output.print_md(
-            u"- **{}**: Không tìm thấy đủ 2 tường/Part bị cắt ngang trong view (Walls: `{}`, Parts: `{}`).".format(
+            u"- **{}**: Không tìm thấy đủ 2 biên tường/Part/Room Separator bị cắt ngang trong view (Walls: `{}`, Parts: `{}`).".format(
                 to_unicode(view.Name), n_walls, n_parts
             )
         )
-        return
+        return None
 
     left_el, left_b, right_el, right_b = step2_find_two_outer_cut_walls_near_crop(view, cut_items)
+    left_is_rs = is_room_sep_el(left_el)
+    right_is_rs = is_room_sep_el(right_el)
     level_z, level_elem = get_view_level_z(view, [left_el, right_el])
     ceiling_segs = get_ceiling_segments_in_room(view, level_z, left_b, right_b, [left_el, right_el])
     floor_segs = get_floor_segments_in_room(view, level_z, left_b, right_b)
-    min_floor_z = min([level_z] + [fs["z"] for fs in floor_segs])
-    max_ceil_z = max(cs["z"] for cs in ceiling_segs)
+    max_ceil_z = max([cs["z"] for cs in ceiling_segs])
 
     built = step3_4_5_build_inner_and_outer_loops(view, left_b, right_b, level_z, floor_segs, ceiling_segs)
     if not built or not built[0]:
         output.print_md(u"- **{}**: Biên dạng trong không hợp lệ để tạo Masking Region.".format(to_unicode(view.Name)))
-        return
+        return None
 
     inner_loop, outer_loop, inner_bounds, outer_bounds = built
     grid_infos = get_grids_in_view(view)
 
-    # 1. Crop View phía trên cách độ cao trần cao nhất 3.0mm × Scale (300mm ở tỉ lệ 1:100), đáy dưới sàn thấp nhất 150mm
-    adjust_crop_box_top(view, inner_bounds, min_floor_z, max_ceil_z)
+    # 1. Crop View phía trên cách độ cao trần cao nhất 3.0mm × Scale (300mm ở tỉ lệ 1:100), đáy dưới Level 150mm
+    adjust_crop_box_top(view, inner_bounds, level_z, max_ceil_z)
 
     # 2. Căn chỉnh Level & Grid rồi Regenerate để hình học & crop view cập nhật trước khi tạo Dim
     # (Lưu ý: Tạo Masking Region SAU khi đã tạo hết Dimension để mặt đáy Trần không bị Masking Region che mất khi dim!)
     adjust_level_extent_left(view, level_elem, inner_bounds, level_z)
-    adjust_grid_extents_for_elevation(view, grid_infos, inner_bounds, min_floor_z)
+    adjust_grid_extents_for_elevation(view, grid_infos, inner_bounds, level_z)
     try:
         doc.Regenerate()
     except Exception:
         pass
 
-    # 3. Vẽ tim tường 1TS02-1 trùng đúng Location Line Core Centerline của tường
+    # 3. Vẽ tim tường / đường biên Room Separator bằng Detail Line 1TS02-1
     outer_refs = create_outer_wall_centerlines(
         view, left_el, left_b, right_el, right_b, outer_bounds, grid_infos
     )
@@ -4797,7 +5160,7 @@ def process_elevation(
     # 4. Dim tổng phòng (CH trần trái & dim ngang chân tường/trục)
     room_multi_dims, resolved_ceil_ref, resolved_lvl_ref = create_room_dimensions(
         view, cut_items, outer_refs, grid_infos,
-        inner_bounds, level_z, min_floor_z, ceiling_segs, level_elem, dim_type
+        inner_bounds, level_z, level_z, ceiling_segs, level_elem, dim_type
     )
 
     # 5. Ray-cast kiểm tra che khuất -> chỉ Tag/Dim cửa, Railing, ライニング & vật dụng (Casework...) thấy rõ
@@ -4808,8 +5171,8 @@ def process_elevation(
         resolved_lvl_ref=resolved_lvl_ref, resolved_ceil_ref=resolved_ceil_ref
     )
 
-    # 6. Tạo Masking Region (line style 0-3, hỗ trợ giật cấp trần/sàn) SAU khi tạo xong Dimension, rồi đưa tim tường lên trên cùng
-    create_masking_region_with_two_loops(view, inner_loop, outer_loop, mask_line_style)
+    # 6. Tạo Masking Region (line style 0-3, đáy trùng Level, đỉnh trùng trần cao nhất bị cắt) SAU khi tạo xong Dimension
+    region = create_masking_region_with_two_loops(view, inner_loop, outer_loop, mask_line_style)
     centerline_ids = List[DB.ElementId]()
     for item in outer_refs:
         dc = item.get("detail_curve")
@@ -4835,6 +5198,22 @@ def process_elevation(
     place_room_tag_for_view(view, inner_bounds, left_b, right_b, level_z, max_ceil_z, room_tag_type)
 
     output.print_md(u"- **{}**: Hoàn tất triển khai 2D (展開図).".format(to_unicode(view.Name)))
+
+    invisible_us = []
+    if left_is_rs:
+        invisible_us.append(inner_bounds["u_left"])
+    if right_is_rs:
+        invisible_us.append(inner_bounds["u_right"])
+    if invisible_us and region is not None:
+        return {
+            "view": view,
+            "region": region,
+            "invisible_us": invisible_us,
+            "v_bottom": inner_bounds["v_bottom"],
+            "v_top": inner_bounds["v_top"],
+            "centerline_ids": centerline_ids,
+        }
+    return None
 
 
 # ==============================================================================
@@ -5015,26 +5394,55 @@ def main():
         return
 
     mask_line_style = get_line_style_by_name(MASKING_LINE_STYLE_NAME)
+    invisible_line_style = get_invisible_line_style()
     dim_type = get_dimension_type(PREFERRED_DIM_TYPE_NAME)
     door_tag_sym = tag_cfg.get("door_sym")
     window_tag_sym = tag_cfg.get("window_sym")
     multicat_tag_sym = get_tag_symbol(BuiltInCategory.OST_MultiCategoryTags, MULTICAT_TAG_FAMILY, MULTICAT_TAG_TYPE)
     room_tag_type = tag_cfg.get("room_sym")
 
-    with revit.Transaction("Triển khai 2D Elevation phòng (展開図)"):
-        activated_any = False
-        for sym in (door_tag_sym, window_tag_sym, multicat_tag_sym, room_tag_type):
-            if sym and not sym.IsActive:
-                sym.Activate()
-                activated_any = True
-        if activated_any:
-            doc.Regenerate()
+    pending_invisible_edges = []
 
-        for v in views:
-            process_elevation(
-                v, mask_line_style, dim_type, door_tag_sym, window_tag_sym, multicat_tag_sym,
-                room_tag_type=room_tag_type
-            )
+    tg = DB.TransactionGroup(doc, u"Triển khai 2D Elevation phòng (展開図)")
+    tg.Start()
+    try:
+        with revit.Transaction("Triển khai 2D Elevation phòng (展開図)"):
+            activated_any = False
+            for sym in (door_tag_sym, window_tag_sym, multicat_tag_sym, room_tag_type):
+                if sym and not sym.IsActive:
+                    sym.Activate()
+                    activated_any = True
+            if activated_any:
+                doc.Regenerate()
+
+            for v in views:
+                inv_task = process_elevation(
+                    v, mask_line_style, dim_type, door_tag_sym, window_tag_sym, multicat_tag_sym,
+                    room_tag_type=room_tag_type
+                )
+                if inv_task:
+                    pending_invisible_edges.append(inv_task)
+
+        if pending_invisible_edges and invisible_line_style is not None:
+            for inv_task in pending_invisible_edges:
+                apply_invisible_edges_to_masking_region(
+                    inv_task["view"],
+                    inv_task["region"],
+                    inv_task["invisible_us"],
+                    inv_task["v_bottom"],
+                    inv_task["v_top"],
+                    invisible_line_style,
+                    centerline_ids=inv_task.get("centerline_ids")
+                )
+
+        tg.Assimilate()
+    except Exception:
+        try:
+            if tg.HasStarted():
+                tg.RollBack()
+        except Exception:
+            pass
+        raise
 
 
 if __name__ == "__main__":

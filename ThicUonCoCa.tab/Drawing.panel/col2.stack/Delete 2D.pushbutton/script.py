@@ -1,12 +1,32 @@
 # -*- coding: utf-8 -*-
 __title__ = "Delete\n2D"
 __doc__ = (
-    u"Quét chọn các View (Viewport) trên Sheet và tự động xóa toàn bộ đối tượng 2D "
-    u"trong các View đó."
+    u"Quét chọn các View (Viewport) trên Sheet, mở bảng tùy chọn tích chọn các Category "
+    u"đối tượng 2D cần xóa và tự động xóa trong các View đã chọn."
 )
 
 from collections import defaultdict
+import json
+import os
+
+import clr
+clr.AddReference("PresentationFramework")
+clr.AddReference("PresentationCore")
+clr.AddReference("WindowsBase")
+
 from System.Collections.Generic import List
+from System.Windows import (
+    CornerRadius,
+    FontWeights,
+    GridLength,
+    GridUnitType,
+    HorizontalAlignment,
+    Thickness,
+    VerticalAlignment,
+    Visibility,
+)
+from System.Windows.Controls import Border, CheckBox, ColumnDefinition, Grid, TextBlock
+from System.Windows.Media import ColorConverter, SolidColorBrush
 
 from Autodesk.Revit.DB import (
     BuiltInCategory,
@@ -39,10 +59,13 @@ from Autodesk.Revit.DB import (
 )
 from Autodesk.Revit.Exceptions import OperationCanceledException
 from Autodesk.Revit.UI.Selection import ISelectionFilter
-from pyrevit import DB, forms, revit
+from pyrevit import DB, forms, revit, script
 
 doc = revit.doc
 uidoc = revit.uidoc
+
+CONFIG_SECTION = "delete_2d_options"
+CONFIG_SELECTED_KEYS = "selected_category_keys_json"
 
 
 def eid_int(eid):
@@ -82,6 +105,10 @@ def build_category_int_set(bic_names):
         if val is not None:
             result.add(val)
     return result
+
+
+def make_brush(hex_color):
+    return SolidColorBrush(ColorConverter.ConvertFromString(hex_color))
 
 
 # Các category hệ thống / view / datum TUYỆT ĐỐI KHÔNG BAO GIỜ XÓA
@@ -154,6 +181,8 @@ DETAIL_GROUP_CATEGORY_IDS = build_category_int_set([
     "OST_IOSDetailGroups",
     "OST_IOSAttachedDetailGroups",
 ])
+
+INSULATION_CAT_INT = bic_int("OST_InsulationLines")
 
 ANNOTATION_SYMBOL_TYPE = getattr(DB, "AnnotationSymbol", None)
 MULTI_REF_ANN_TYPE = getattr(DB, "MultiReferenceAnnotation", None)
@@ -267,19 +296,9 @@ def get_target_views():
             )
         return views
 
-    # 3. Nếu đang mở trực tiếp một View (không phải Sheet) -> hỏi xác nhận xóa 2D trong View hiện hành
+    # 3. Nếu đang mở trực tiếp một View (không phải Sheet) -> mở thẳng bảng tùy chọn cho View này
     if is_supported_target_view(active_view):
-        confirm = forms.alert(
-            u"Hiện tại bạn đang ở trong View '{}'.\n"
-            u"Bạn có muốn xóa toàn bộ đối tượng 2D trong View này không?\n\n"
-            u"(Mẹo: Mở Sheet để quét chọn nhanh nhiều View cùng lúc.)".format(
-                to_unicode(active_view.Name)
-            ),
-            title=u"Delete 2D",
-            yes=True,
-            no=True,
-        )
-        return [active_view] if confirm else []
+        return [active_view]
 
     forms.alert(
         u"Vui lòng mở một Sheet để quét chọn các View (hoặc chọn sẵn View/Viewport trước khi chạy tool).",
@@ -304,6 +323,46 @@ def get_category_label(el):
     except Exception:
         pass
     return to_unicode(el.GetType().Name)
+
+
+def is_masking_region(fr):
+    try:
+        if hasattr(fr, "IsMasking"):
+            return bool(fr.IsMasking)
+    except Exception:
+        pass
+    try:
+        tid = fr.GetTypeId()
+        if tid is None or eid_int(tid) <= 0:
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def get_2d_category_key_and_label(el):
+    """
+    Trả về (cat_key, cat_label) rõ ràng cho bảng chọn Category:
+    - Tách riêng Masking Regions, Filled Regions, Detail Items, Detail Lines, Insulation
+    - Giữ đúng tên Category gốc của Revit cho các loại Tag, Dimension, Text Note, v.v.
+    """
+    if isinstance(el, FilledRegion):
+        if is_masking_region(el):
+            return "MASKING_REGION", u"Masking Regions"
+        return "FILLED_REGION", u"Filled Regions"
+
+    cat_int = get_category_int(el)
+    if INSULATION_CAT_INT is not None and cat_int == INSULATION_CAT_INT:
+        return "CAT_{}".format(cat_int), get_category_label(el)
+
+    if isinstance(el, DetailCurve):
+        return "DETAIL_LINES", u"Detail Lines"
+
+    if cat_int is not None:
+        return "CAT_{}".format(cat_int), get_category_label(el)
+
+    type_name = to_unicode(el.GetType().Name)
+    return "TYPE_{}".format(type_name), type_name
 
 
 def is_protected_system_class(el):
@@ -409,7 +468,11 @@ def classify_2d_element(el, allowed_owner_ids, protected_ids, sketch_child_ids):
     return None
 
 
-def collect_2d_elements_in_view(view):
+def collect_2d_items_in_view(view):
+    """
+    Quét toàn bộ đối tượng 2D hợp lệ trong một View.
+    Trả về danh sách tuple: (kind, ElementId, cat_key, cat_label)
+    """
     primary_id = ElementId.InvalidElementId
     try:
         primary_id = view.GetPrimaryViewId()
@@ -469,8 +532,7 @@ def collect_2d_elements_in_view(view):
         except Exception:
             pass
 
-    container_ids = []
-    element_ids = []
+    items = []
     seen = set()
 
     for el in candidates:
@@ -478,14 +540,192 @@ def collect_2d_elements_in_view(view):
         if el_id_int in seen:
             continue
         kind = classify_2d_element(el, allowed_owner_ids, protected_ids, sketch_child_ids)
-        if kind == "container":
+        if kind is not None:
             seen.add(el_id_int)
-            container_ids.append(el.Id)
-        elif kind == "element":
-            seen.add(el_id_int)
-            element_ids.append(el.Id)
+            cat_key, cat_label = get_2d_category_key_and_label(el)
+            items.append((kind, el.Id, cat_key, cat_label))
 
-    return container_ids, element_ids
+    return items
+
+
+def load_saved_category_keys():
+    try:
+        cfg = script.get_config(CONFIG_SECTION)
+        raw = getattr(cfg, CONFIG_SELECTED_KEYS, None)
+        if raw:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                return set(parsed)
+    except Exception:
+        pass
+    return None
+
+
+def save_selected_category_keys(selected_keys):
+    try:
+        cfg = script.get_config(CONFIG_SECTION)
+        setattr(cfg, CONFIG_SELECTED_KEYS, json.dumps(sorted(list(selected_keys))))
+        script.save_config()
+    except Exception:
+        pass
+
+
+class Delete2DOptionWindow(forms.WPFWindow):
+    def __init__(self, xaml_path, target_views, category_entries, saved_keys):
+        self.confirmed = False
+        self.row_items = []
+        forms.WPFWindow.__init__(self, xaml_path)
+
+        total_elements = sum(entry["count"] for entry in category_entries)
+        view_names = [to_unicode(v.Name) for v in target_views]
+        if len(view_names) <= 3:
+            names_preview = u", ".join(view_names)
+        else:
+            names_preview = u"{} ... (+{} View)".format(
+                u", ".join(view_names[:3]),
+                len(view_names) - 3,
+            )
+        self.txt_view_summary.Text = (
+            u"Đã chọn {} View ({}) — Tìm thấy {} đối tượng 2D thuộc {} Category."
+        ).format(
+            len(target_views),
+            names_preview,
+            total_elements,
+            len(category_entries),
+        )
+
+        # Khôi phục lựa chọn trước đó nếu có category trùng khớp; nếu không thì chọn tất cả
+        found_keys = set(entry["key"] for entry in category_entries)
+        use_saved = (saved_keys is not None) and bool(found_keys.intersection(saved_keys))
+
+        border_brush = make_brush("#F1F5F9")
+        text_brush = make_brush("#1E293B")
+        pill_bg = make_brush("#FCE3EE")
+        pill_fg = make_brush("#B80D57")
+
+        for idx, entry in enumerate(category_entries):
+            is_checked = (entry["key"] in saved_keys) if use_saved else True
+
+            row_border = Border()
+            row_border.Padding = Thickness(6, 5, 6, 5)
+            row_border.BorderBrush = border_brush
+            row_border.BorderThickness = (
+                Thickness(0, 0, 0, 1) if idx < len(category_entries) - 1 else Thickness(0)
+            )
+
+            grid = Grid()
+            col_left = ColumnDefinition()
+            col_left.Width = GridLength(1, GridUnitType.Star)
+            col_right = ColumnDefinition()
+            col_right.Width = GridLength.Auto
+            grid.ColumnDefinitions.Add(col_left)
+            grid.ColumnDefinitions.Add(col_right)
+
+            chk = CheckBox()
+            chk.Content = entry["label"]
+            chk.IsChecked = is_checked
+            chk.Foreground = text_brush
+            chk.FontSize = 12.5
+            chk.VerticalAlignment = VerticalAlignment.Center
+            chk.VerticalContentAlignment = VerticalAlignment.Center
+            chk.HorizontalAlignment = HorizontalAlignment.Stretch
+            chk.Checked += self.on_checkbox_changed
+            chk.Unchecked += self.on_checkbox_changed
+            Grid.SetColumn(chk, 0)
+            grid.Children.Add(chk)
+
+            badge = Border()
+            badge.Background = pill_bg
+            badge.CornerRadius = CornerRadius(10)
+            badge.Padding = Thickness(8, 2, 8, 2)
+            badge.VerticalAlignment = VerticalAlignment.Center
+            badge.Margin = Thickness(8, 0, 0, 0)
+
+            cnt_txt = TextBlock()
+            cnt_txt.Text = to_unicode(entry["count"])
+            cnt_txt.Foreground = pill_fg
+            cnt_txt.FontWeight = FontWeights.SemiBold
+            cnt_txt.FontSize = 11.5
+            badge.Child = cnt_txt
+
+            Grid.SetColumn(badge, 1)
+            grid.Children.Add(badge)
+
+            row_border.Child = grid
+            self.sp_categories.Children.Add(row_border)
+
+            self.row_items.append({
+                "key": entry["key"],
+                "label": entry["label"],
+                "label_lower": entry["label"].lower(),
+                "count": entry["count"],
+                "checkbox": chk,
+                "row": row_border,
+            })
+
+        self._update_summary()
+
+    def _update_summary(self):
+        sel_cats = 0
+        sel_elems = 0
+        for item in self.row_items:
+            if bool(item["checkbox"].IsChecked):
+                sel_cats += 1
+                sel_elems += item["count"]
+
+        self.txt_selected_summary.Text = u"Đã chọn: {}/{} category ({} đối tượng)".format(
+            sel_cats, len(self.row_items), sel_elems
+        )
+        has_sel = sel_cats > 0
+        self.btn_delete.IsEnabled = has_sel
+        self.btn_delete.Opacity = 1.0 if has_sel else 0.45
+
+    def on_checkbox_changed(self, sender, args):
+        self._update_summary()
+
+    def on_select_all(self, sender, args):
+        for item in self.row_items:
+            if item["row"].Visibility == Visibility.Visible:
+                item["checkbox"].IsChecked = True
+        self._update_summary()
+
+    def on_unselect_all(self, sender, args):
+        for item in self.row_items:
+            if item["row"].Visibility == Visibility.Visible:
+                item["checkbox"].IsChecked = False
+        self._update_summary()
+
+    def on_filter_changed(self, sender, args):
+        query = to_unicode(self.txt_filter.Text).strip().lower()
+        self.txt_filter_hint.Visibility = (
+            Visibility.Collapsed if query else Visibility.Visible
+        )
+        for item in self.row_items:
+            if not query or (query in item["label_lower"]):
+                item["row"].Visibility = Visibility.Visible
+            else:
+                item["row"].Visibility = Visibility.Collapsed
+
+    def on_delete(self, sender, args):
+        if not self.get_selected_keys():
+            forms.alert(
+                u"Vui lòng tích chọn ít nhất 1 Category cần xóa.",
+                title=u"Delete 2D",
+            )
+            return
+        self.confirmed = True
+        self.Close()
+
+    def on_cancel(self, sender, args):
+        self.confirmed = False
+        self.Close()
+
+    def get_selected_keys(self):
+        return set(
+            item["key"]
+            for item in self.row_items
+            if bool(item["checkbox"].IsChecked)
+        )
 
 
 def prepare_element_for_delete(el):
@@ -519,17 +759,20 @@ def prepare_element_for_delete(el):
             pass
 
 
-def delete_ids_safely(id_list, category_counts):
+def delete_items_safely(item_pairs, category_counts):
+    """
+    item_pairs: list of (ElementId, cat_label)
+    """
     valid_ids = []
     id_to_label = {}
 
-    for eid in id_list:
+    for eid, cat_label in item_pairs:
         el = doc.GetElement(eid)
         if el is None or not el.IsValidObject:
             continue
         prepare_element_for_delete(el)
         valid_ids.append(eid)
-        id_to_label[eid_int(eid)] = get_category_label(el)
+        id_to_label[eid_int(eid)] = cat_label
 
     if not valid_ids:
         return 0, 0
@@ -566,6 +809,54 @@ def main():
     if not target_views:
         return
 
+    # Bước 1: Quét toàn bộ đối tượng 2D trong các View đã chọn để thống kê theo Category
+    per_view_items = []
+    cat_summary = {}
+
+    for view in target_views:
+        items = collect_2d_items_in_view(view)
+        per_view_items.append((view, items))
+        for _kind, _eid, cat_key, cat_label in items:
+            if cat_key not in cat_summary:
+                cat_summary[cat_key] = {
+                    "key": cat_key,
+                    "label": cat_label,
+                    "count": 0,
+                }
+            cat_summary[cat_key]["count"] += 1
+
+    if not cat_summary:
+        forms.alert(
+            u"Không tìm thấy đối tượng 2D nào trong {} View đã chọn.".format(
+                len(target_views)
+            ),
+            title=u"Delete 2D",
+        )
+        return
+
+    category_entries = sorted(
+        cat_summary.values(),
+        key=lambda x: (x["label"].lower(), x["label"]),
+    )
+
+    # Bước 2: Hiển thị bảng Option tích chọn Category muốn xóa
+    xaml_path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "ui.xaml"
+    )
+    saved_keys = load_saved_category_keys()
+    dlg = Delete2DOptionWindow(xaml_path, target_views, category_entries, saved_keys)
+    dlg.ShowDialog()
+
+    if not dlg.confirmed:
+        return
+
+    selected_keys = dlg.get_selected_keys()
+    if not selected_keys:
+        return
+
+    save_selected_category_keys(selected_keys)
+
+    # Bước 3: Xóa các đối tượng thuộc những Category đã tích chọn
     total_deleted = 0
     total_failed = 0
     category_counts = defaultdict(int)
@@ -578,10 +869,20 @@ def main():
         fail_opts.SetFailuresPreprocessor(WarningSwallower())
         t.SetFailureHandlingOptions(fail_opts)
 
-        for view in target_views:
-            container_ids, element_ids = collect_2d_elements_in_view(view)
-            d1, f1 = delete_ids_safely(container_ids, category_counts)
-            d2, f2 = delete_ids_safely(element_ids, category_counts)
+        for view, items in per_view_items:
+            container_pairs = [
+                (eid, cat_label)
+                for kind, eid, cat_key, cat_label in items
+                if kind == "container" and cat_key in selected_keys
+            ]
+            element_pairs = [
+                (eid, cat_label)
+                for kind, eid, cat_key, cat_label in items
+                if kind == "element" and cat_key in selected_keys
+            ]
+
+            d1, f1 = delete_items_safely(container_pairs, category_counts)
+            d2, f2 = delete_items_safely(element_pairs, category_counts)
 
             view_deleted = d1 + d2
             view_failed = f1 + f2
