@@ -198,13 +198,16 @@ def rgb_to_hex(r, g, b):
 
 
 def natural_sort_key(text):
-    parts = re.split(r"(\d+)", to_unicode(text))
+    parts = re.split(r"([0-9]+)", to_unicode(text))
     key = []
     for p in parts:
-        if p.isdigit():
-            key.append((0, int(p)))
-        else:
-            key.append((1, p.lower()))
+        if p and p.isdigit():
+            try:
+                key.append((0, int(p)))
+                continue
+            except Exception:
+                pass
+        key.append((1, p.lower()))
     return key
 
 
@@ -687,6 +690,7 @@ def collect_all_rooms_and_links():
                 continue
             rid = get_id_val(rm.Id)
             rkey = make_room_key(0, rid)
+            rn_norm, rnum_norm = get_room_norm_name_and_number(rm)
             item = {
                 "room": rm,
                 "room_id": rm.Id,
@@ -700,6 +704,8 @@ def collect_all_rooms_and_links():
                 "room_key": rkey,
                 "phase_id": get_room_phase_id(rm),
                 "bb_world": transform_bb_to_world_tuple(rm.get_BoundingBox(None), None),
+                "norm_name": rn_norm,
+                "norm_number": rnum_norm,
                 "label": get_room_display_name(rm),
             }
             host_rooms.append(item)
@@ -746,6 +752,7 @@ def collect_all_rooms_and_links():
                     continue
                 rid = get_id_val(rm.Id)
                 rkey = make_room_key(li_id_int, rid)
+                rn_norm, rnum_norm = get_room_norm_name_and_number(rm)
                 item = {
                     "room": rm,
                     "room_id": rm.Id,
@@ -759,6 +766,8 @@ def collect_all_rooms_and_links():
                     "room_key": rkey,
                     "phase_id": get_room_phase_id(rm),
                     "bb_world": transform_bb_to_world_tuple(rm.get_BoundingBox(None), ltf),
+                    "norm_name": rn_norm,
+                    "norm_number": rnum_norm,
                     "label": u"{} [Link]".format(get_room_display_name(rm)),
                 }
                 l_rooms.append(item)
@@ -1108,6 +1117,263 @@ def find_rooms_in_elevation(elev_view, plan_view, target_phase, candidate_host_r
 # ==============================================================================
 # VẼ FILLED REGION THEO BIÊN DẠNG ROOM (PHƯƠNG ÁN C)
 # ==============================================================================
+def safe_unichr(code):
+    try:
+        return unichr(code)
+    except NameError:
+        return chr(code)
+
+
+def normalize_match_text(text):
+    """Chuẩn hóa chữ fullwidth -> halfwidth, các dấu gạch ngang Unicode -> '-', gộp khoảng trắng.
+    Giữ nguyên dấu kéo dài âm Katakana 'ー' (\u30fc).
+    """
+    s = to_unicode(text).replace(u"\u3000", u" ")
+    for dash in (u"\u2212", u"\u2010", u"\u2011", u"\u2012", u"\u2013", u"\u2014", u"\u2015", u"\uff0d"):
+        s = s.replace(dash, u"-")
+    chars = []
+    for ch in s:
+        code = ord(ch)
+        if 0xFF01 <= code <= 0xFF5E:
+            chars.append(safe_unichr(code - 0xFEE0))
+        else:
+            chars.append(ch)
+    return u" ".join(u"".join(chars).split())
+
+
+def extract_base_names_from_elevation(elev_view):
+    """Trích xuất tên phòng gốc từ tên View mặt đứng (và Title on Sheet nếu có).
+    Ví dụ:
+      '風防室 - a Copy 2' -> '風防室'
+      '居室WC - b Copy 2' -> '居室WC'
+      '脱衣室 124_A'       -> '脱衣室 124'
+    """
+    raw_names = []
+    vname = to_unicode(get_element_name(elev_view)).strip()
+    if vname:
+        raw_names.append(vname)
+    try:
+        p_title = elev_view.get_Parameter(BuiltInParameter.VIEW_DESCRIPTION)
+        if p_title and p_title.HasValue:
+            t_str = to_unicode(p_title.AsString()).strip()
+            if t_str and t_str not in raw_names:
+                raw_names.append(t_str)
+    except Exception:
+        pass
+
+    base_names = []
+    seen = set()
+
+    for raw in raw_names:
+        cur = normalize_match_text(raw)
+        # Cắt lặp các hậu tố Copy / コピー / (1) ở cuối
+        for _ in range(4):
+            prev = cur
+            cur = re.sub(r"(?i)\s*(?:copy|コピー)(?:\s*\d+)?\s*$", u"", cur).strip()
+            cur = re.sub(r"\s*\(\d+\)\s*$", u"", cur).strip()
+            if cur == prev:
+                break
+
+        # Cắt hậu tố ký hiệu hướng mặt đứng (- a, _A, - b1, _1...) ở cuối
+        stripped = re.sub(r"\s*[-_]\s*(?:[a-zA-Z]\d?|\d{1,2})\s*$", u"", cur).strip()
+        cand = stripped if stripped else cur
+        if cand:
+            key = cand.lower()
+            if key not in seen:
+                seen.add(key)
+                base_names.append(cand)
+
+    return base_names
+
+
+def get_room_norm_name_and_number(room):
+    r_name = u""
+    r_num = u""
+    try:
+        p_name = room.get_Parameter(BuiltInParameter.ROOM_NAME)
+        if p_name and p_name.HasValue:
+            r_name = normalize_match_text(p_name.AsString())
+    except Exception:
+        pass
+    try:
+        p_num = room.get_Parameter(BuiltInParameter.ROOM_NUMBER)
+        if p_num and p_num.HasValue:
+            r_num = normalize_match_text(p_num.AsString())
+    except Exception:
+        pass
+    return r_name, r_num
+
+
+def score_room_name_match(rinfo, ev_base_names):
+    """Chấm điểm khớp giữa tên/số phòng của Room và tên gốc của View mặt đứng.
+    Trả về 0 nếu không khớp.
+    """
+    rn = to_unicode(rinfo.get("norm_name", u"")).lower().strip()
+    rnum = to_unicode(rinfo.get("norm_number", u"")).lower().strip()
+    if not rn:
+        return 0
+
+    rn_compact = rn.replace(u" ", u"")
+    best = 0
+
+    for ev_base_raw in ev_base_names:
+        ev_base = ev_base_raw.lower().strip()
+        if not ev_base:
+            continue
+        ev_compact = ev_base.replace(u" ", u"")
+
+        # Mức 100: Khớp chính xác cả Tên + Số phòng (VD: '脱衣室 124')
+        if rnum:
+            combos = (
+                u"{} {}".format(rn, rnum),
+                u"{} {}".format(rnum, rn),
+            )
+            combos_compact = (
+                u"{}{}".format(rn_compact, rnum),
+                u"{}{}".format(rnum, rn_compact),
+            )
+            if ev_base in combos or ev_compact in combos_compact:
+                return 100
+
+        # Mức 90: Khớp chính xác Tên phòng (VD: '風防室', '居室WC')
+        if ev_base == rn or ev_compact == rn_compact:
+            if best < 90:
+                best = 90
+            continue
+
+        # Mức 85: Tên + Số phòng xuất hiện trọn vẹn theo ranh giới token
+        tokens = [t for t in re.split(r"[\s\-_/\(\)\[\]]+", ev_base) if t]
+        if rnum:
+            for c_str in (u"{} {}".format(rn, rnum), u"{} {}".format(rnum, rn)):
+                if re.search(r"(?:^|[\s\-_/\(\)\[\]])" + re.escape(c_str) + r"(?:$|[\s\-_/\(\)\[\]])", ev_base):
+                    if best < 85:
+                        best = 85
+
+        # Mức 70: Tên phòng (>= 2 ký tự) xuất hiện trọn vẹn như 1 token/cụm độc lập trong tên view
+        # (Phòng tên 1 ký tự như 'a' KHÔNG được khớp chứa để tránh nhầm với hậu tố '- a' hoặc tiền tố 'A棟')
+        if len(rn_compact) >= 2:
+            if rn in tokens:
+                if best < 70:
+                    best = 70
+            elif re.search(r"(?:^|[\s\-_/\(\)\[\]])" + re.escape(rn) + r"(?:$|[\s\-_/\(\)\[\]])", ev_base):
+                if best < 70:
+                    best = 70
+
+    return best
+
+
+def get_rooms_in_plan_view_scope(plan_view, plan_z, candidate_host, link_contexts):
+    """Lọc các Room (Host + Link) nằm trên đúng tầng và trong vùng nhìn (CropBox) của plan_view."""
+    crop_xy = None
+    try:
+        if plan_view.CropBoxActive and plan_view.CropBox is not None:
+            cb = plan_view.CropBox
+            tf = cb.Transform
+            corners = (
+                XYZ(cb.Min.X, cb.Min.Y, cb.Min.Z),
+                XYZ(cb.Max.X, cb.Min.Y, cb.Min.Z),
+                XYZ(cb.Min.X, cb.Max.Y, cb.Min.Z),
+                XYZ(cb.Max.X, cb.Max.Y, cb.Min.Z),
+            )
+            wpts = [tf.OfPoint(p) if tf is not None else p for p in corners]
+            crop_xy = (
+                min(p.X for p in wpts),
+                max(p.X for p in wpts),
+                min(p.Y for p in wpts),
+                max(p.Y for p in wpts),
+            )
+    except Exception:
+        crop_xy = None
+
+    all_rooms = list(candidate_host)
+    for ctx in link_contexts:
+        try:
+            if ctx["link_inst"].IsHidden(plan_view):
+                continue
+        except Exception:
+            pass
+        all_rooms.extend(ctx["rooms"])
+
+    z_check = plan_z + mm_to_feet(1000.0)
+    z_tol = mm_to_feet(1000.0)
+    in_scope = []
+
+    for item in all_rooms:
+        bb = item.get("bb_world")
+        if bb is None:
+            continue
+        if not ((bb[2] - z_tol) <= z_check <= (bb[5] + z_tol)):
+            continue
+        if crop_xy is not None:
+            if bb[3] < crop_xy[0] or bb[0] > crop_xy[1] or bb[4] < crop_xy[2] or bb[1] > crop_xy[3]:
+                continue
+        in_scope.append(item)
+
+    return in_scope if in_scope else all_rooms
+
+
+def _room_dist2_to_elevation(rinfo, elev_view, plan_view, marker_map):
+    bb = rinfo.get("bb_world")
+    if bb is None:
+        return 1e30
+    rx = 0.5 * (bb[0] + bb[3])
+    ry = 0.5 * (bb[1] + bb[4])
+
+    ref_x = elev_view.Origin.X
+    ref_y = elev_view.Origin.Y
+    marker = marker_map.get(get_id_val(elev_view.Id))
+    if marker is not None:
+        try:
+            m_bb = marker.get_BoundingBox(plan_view) or marker.get_BoundingBox(None)
+            if m_bb is not None:
+                ref_x = 0.5 * (m_bb.Min.X + m_bb.Max.X)
+                ref_y = 0.5 * (m_bb.Min.Y + m_bb.Max.Y)
+        except Exception:
+            pass
+    return (rx - ref_x) ** 2 + (ry - ref_y) ** 2
+
+
+def find_rooms_matching_elevation_by_name(
+    elev_view, plan_view, plan_level_rooms, target_phase, candidate_host, link_contexts, room_by_key, marker_map
+):
+    """Chỉ chọn Room trên View mặt bằng có TÊN xuất hiện trong tên View mặt đứng trên Sheet.
+    Khi có nhiều phòng trùng tên trên cùng mặt bằng, kết hợp dò hình học Elevation / khoảng cách Marker
+    để chọn đúng phòng thuộc Elevation đó.
+    """
+    ev_base_names = extract_base_names_from_elevation(elev_view)
+    if not ev_base_names:
+        return {}
+
+    scored = []
+    best_score = 0
+    for rinfo in plan_level_rooms:
+        sc = score_room_name_match(rinfo, ev_base_names)
+        if sc > 0:
+            if sc > best_score:
+                best_score = sc
+                scored = [rinfo]
+            elif sc == best_score:
+                scored.append(rinfo)
+
+    if not scored:
+        return {}
+
+    if len(scored) == 1:
+        return {scored[0]["room_key"]: scored[0]}
+
+    # Có nhiều phòng trùng tên trên cùng mặt bằng -> lọc chính xác bằng hình học Elevation
+    geom_rooms = find_rooms_in_elevation(
+        elev_view, plan_view, target_phase, candidate_host, link_contexts, room_by_key, marker_map
+    )
+    intersect = {r["room_key"]: r for r in scored if r["room_key"] in geom_rooms}
+    if intersect:
+        return intersect
+
+    # Fallback: chọn phòng trùng tên gần tâm ElevationMarker / Origin nhất
+    nearest = min(scored, key=lambda r: _room_dist2_to_elevation(r, elev_view, plan_view, marker_map))
+    return {nearest["room_key"]: nearest}
+
+
 def get_plan_sketch_z(plan_view):
     try:
         sp = plan_view.SketchPlane
@@ -2025,11 +2291,17 @@ def sync_filled_regions_and_tags_for_sheets(
             else:
                 candidate_host = host_rooms
 
+            # Lọc Room thuộc tầng/vùng nhìn của plan_view và chỉ lấy Room có tên nằm trong tên các View mặt đứng
+            plan_z = get_plan_sketch_z(plan_view)
+            plan_level_rooms = get_rooms_in_plan_view_scope(
+                plan_view, plan_z, candidate_host, link_contexts
+            )
+
             matched_map = {}  # room_key -> room_info
             unmatched_elevs = []
             for ev in elev_views:
-                ev_rooms = find_rooms_in_elevation(
-                    ev, plan_view, target_phase, candidate_host, link_contexts, room_by_key, marker_map
+                ev_rooms = find_rooms_matching_elevation_by_name(
+                    ev, plan_view, plan_level_rooms, target_phase, candidate_host, link_contexts, room_by_key, marker_map
                 )
                 if ev_rooms:
                     matched_map.update(ev_rooms)
@@ -2038,7 +2310,7 @@ def sync_filled_regions_and_tags_for_sheets(
 
             if unmatched_elevs:
                 res["warnings"].append(
-                    u"Không tìm thấy Room trong Elevation: {}".format(u", ".join(unmatched_elevs))
+                    u"Không tìm thấy Room khớp tên trong View mặt đứng: {}".format(u", ".join(unmatched_elevs))
                 )
 
             # 1. Xóa FilledRegion cũ do tool tạo trên plan_view (vẽ mới lại để luôn khớp biên dạng & màu mới)

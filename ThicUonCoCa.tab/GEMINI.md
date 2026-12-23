@@ -17,6 +17,15 @@ description: Quy tắc ngôn ngữ giao tiếp tiếng Việt cho AI Agent
 
 - **Không ghi tác giả (`author` / `author(s)`):** Không bao giờ thêm trường `author`, `authors`, hay `author(s)` (như `Nam lele`) vào `bundle.yaml`, `extension.json`, comment đầu file, docstring hay bất kỳ file mới nào được tạo ra.
 
+# Quy tắc Phiên bản Revit & API (Revit 2024.3.6)
+
+- **Phiên bản mục tiêu mặc định:** Mọi tool pyRevit mới và chỉnh sửa từ nay về sau đều viết chuẩn cho **Revit 2024.3.6** (Revit API 2024, .NET Framework 4.8).
+- **Quy chuẩn Revit 2024 API:**
+  - **ElementId (64-bit):** Sử dụng `ElementId.Value` (`Int64`) thay cho `ElementId.IntegerValue` (đã deprecated từ Revit 2024). Khi khởi tạo `ElementId` từ số nguyên trên IronPython, ép kiểu `System.Int64` (ví dụ `ElementId(Int64(id_val))`) hoặc truyền trực tiếp `BuiltInCategory` / `BuiltInParameter`.
+  - **Đơn vị & Tham số (`ForgeTypeId`):** Sử dụng `UnitTypeId`, `SpecTypeId`, `GroupTypeId` kết hợp `UnitUtils.ConvertFromInternalUnits` / `UnitUtils.ConvertToInternalUnits`. Không dùng các enum cũ đã loại bỏ/deprecated như `DisplayUnitType`, `ParameterType`, `BuiltInParameterGroup`.
+  - **Topography:** Ưu tiên API `Toposolid` thay cho `TopographySurface` cũ khi làm việc với địa hình.
+  - **Tương thích pyRevit:** Đảm bảo chạy ổn định trên engine mặc định của pyRevit (IronPython 2.7, mã hóa `# -*- coding: utf-8 -*-`, tương thích .NET Framework 4.8 & WPF/WinForms) hoặc CPython 3 khi có chỉ định `#! python3`.
+
 # Quy tắc Thiết kế Tool Dimension (Revit / pyRevit)
 
 - **Khoảng cách giữa các lớp Dimension theo tỉ lệ View:** Luôn đặt mặc định khoảng cách giữa 2 lớp dim bằng **3.0 mm trên khổ giấy × tỉ lệ View** (`3.0 * view.Scale`), cụ thể: `300 mm` với tỉ lệ `1:100`, `600 mm` với tỉ lệ `1:200`, `150 mm` với tỉ lệ `1:50`, v.v.

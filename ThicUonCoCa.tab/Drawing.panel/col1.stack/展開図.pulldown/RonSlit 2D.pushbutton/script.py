@@ -2,7 +2,8 @@
 __title__ = "RonSlit\n2D"
 __doc__ = (
     u"Quét chọn các View (Viewport) trên Sheet và tự động đặt / cập nhật family "
-    u"Detail Item chứa tên 'スリット目地' vào viền ngoài khung cửa đi, cửa sổ và Lock theo khung cửa."
+    u"Detail Item chứa tên 'スリット目地' vào viền ngoài khung cửa đi, cửa sổ, "
+    u"khung mép ngoài cùng Mullion của Curtain Wall và Lock theo khung (Revit 2024.3.6)."
 )
 
 import os
@@ -12,6 +13,14 @@ _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 
+import clr
+clr.AddReference("PresentationFramework")
+clr.AddReference("PresentationCore")
+clr.AddReference("WindowsBase")
+
+from System.Windows import Visibility
+from System.Windows.Interop import WindowInteropHelper
+from System.Windows.Markup import XamlReader
 from Autodesk.Revit.DB import (
     Transaction,
     View,
@@ -21,7 +30,7 @@ from Autodesk.Revit.DB import (
 )
 from Autodesk.Revit.Exceptions import OperationCanceledException
 from Autodesk.Revit.UI.Selection import ISelectionFilter
-from pyrevit import EXEC_PARAMS, forms, revit
+from pyrevit import EXEC_PARAMS, forms, revit, script
 
 from inspect_ronslit import export_sample_sheet_report
 from ronslit_engine import (
@@ -40,6 +49,86 @@ doc = revit.doc
 uidoc = revit.uidoc
 
 TOOL_TITLE = u"RonSlit 2D"
+DEFAULT_BOTTOM_MODE = u"fixed"   # "fixed" (nhập mm từ Level) hoặc "sweep" (tự động theo Wall: Sweep)
+DEFAULT_OFFSET_MM = 60.0
+
+_DIALOG_XAML = u"""
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="RonSlit 2D"
+        Width="540" SizeToContent="Height"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="NoResize"
+        Background="#FFFDFEFE"
+        FontFamily="Segoe UI">
+    <Border Padding="18,16,18,16">
+        <StackPanel>
+            <TextBlock x:Name="TxtHeader"
+                       Text="Cấu hình điểm dưới RonSlit 2D"
+                       FontSize="15" FontWeight="SemiBold"
+                       Foreground="#FF1B6E5E" Margin="0,0,0,4"/>
+            <TextBlock x:Name="TxtSubHeader"
+                       Text="Chọn khoảng cách điểm dưới RonSlit so với Level trong từng View:"
+                       FontSize="12" Foreground="#FF555555"
+                       TextWrapping="Wrap" Margin="0,0,0,12"/>
+
+            <Border BorderBrush="#FFE5D5DF" BorderThickness="1" CornerRadius="6"
+                    Background="#FFFCF6F9" Padding="12,10,12,10" Margin="0,0,0,10">
+                <StackPanel>
+                    <RadioButton x:Name="RbFixed"
+                                 Content="Cách Level trong View một khoảng cố định (mm):"
+                                 FontSize="12.5" FontWeight="SemiBold"
+                                 Foreground="#FF222222" GroupName="BottomMode"
+                                 Margin="0,0,0,8"/>
+
+                    <Grid Margin="20,0,0,2">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="TxtOffsetMm" Grid.Column="0"
+                                 Height="30" Padding="8,4,8,4"
+                                 FontSize="13.5" FontWeight="SemiBold"
+                                 VerticalContentAlignment="Center"
+                                 BorderBrush="#FFE11D74" BorderThickness="1.2"/>
+                        <TextBlock Grid.Column="1" Text="mm"
+                                   FontSize="13" FontWeight="SemiBold"
+                                   Foreground="#FF666666"
+                                   VerticalAlignment="Center" Margin="8,0,4,0"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <Border BorderBrush="#FFDCEAE6" BorderThickness="1" CornerRadius="6"
+                    Background="#FFF6FCFA" Padding="12,10,12,10" Margin="0,0,0,8">
+                <StackPanel>
+                    <RadioButton x:Name="RbSweep"
+                                 Content="Tự động theo mép trên Wall: Sweep (巾木)"
+                                 FontSize="12.5" FontWeight="SemiBold"
+                                 Foreground="#FF222222" GroupName="BottomMode"/>
+                    <TextBlock Text="Tự dò độ cao Wall: Sweep tại từng cạnh cửa (mặc định 0 mm nếu không có Sweep)."
+                               FontSize="11" Foreground="#FF666666"
+                               TextWrapping="Wrap" Margin="20,4,0,0"/>
+                </StackPanel>
+            </Border>
+
+            <TextBlock x:Name="TxtError" Text="" Foreground="#FFC61C5E"
+                       FontSize="11.5" Margin="2,0,2,8" Visibility="Collapsed"/>
+
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,4,0,0">
+                <Button x:Name="BtnCancel" Content="Hủy" Width="84" Height="30"
+                        Margin="0,0,8,0" IsCancel="True"
+                        Background="#FFF3F4F6" BorderBrush="#FFD1D5DB" Foreground="#FF333333"
+                        FontSize="12.5" Cursor="Hand"/>
+                <Button x:Name="BtnOk" Content="Thực hiện" Width="106" Height="30"
+                        IsDefault="True"
+                        Background="#FFE11D74" BorderBrush="#FFB80D57" Foreground="#FFFFFFFF"
+                        FontSize="12.5" FontWeight="SemiBold" Cursor="Hand"/>
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</Window>
+"""
 
 
 class ViewportSelectionFilter(ISelectionFilter):
@@ -165,6 +254,121 @@ def select_slit_symbol():
     return choice_map.get(picked_label)
 
 
+def _format_num_str(val):
+    try:
+        f = float(val)
+        if abs(f - round(f)) < 1e-6:
+            return u"{}".format(int(round(f)))
+        return u"{:.1f}".format(f)
+    except Exception:
+        return u"60"
+
+
+def ask_bottom_offset_option(view_count):
+    """
+    Hiển thị hộp thoại nhập khoảng cách điểm dưới RonSlit so với Level trong từng View (mm)
+    hoặc chọn tự động theo mép trên Wall: Sweep.
+    Trả về (confirmed, bottom_offset_mm_or_None).
+    """
+    cfg = script.get_config()
+    saved_mode = to_unicode(getattr(cfg, "bottom_mode", DEFAULT_BOTTOM_MODE)).strip().lower()
+    if saved_mode not in (u"fixed", u"sweep"):
+        saved_mode = DEFAULT_BOTTOM_MODE
+    try:
+        saved_offset = float(getattr(cfg, "bottom_offset_mm", DEFAULT_OFFSET_MM))
+    except Exception:
+        saved_offset = DEFAULT_OFFSET_MM
+
+    win = XamlReader.Parse(_DIALOG_XAML)
+    try:
+        WindowInteropHelper(win).Owner = uidoc.Application.MainWindowHandle
+    except Exception:
+        pass
+    txt_sub = win.FindName("TxtSubHeader")
+    rb_fixed = win.FindName("RbFixed")
+    rb_sweep = win.FindName("RbSweep")
+    txt_offset = win.FindName("TxtOffsetMm")
+    txt_error = win.FindName("TxtError")
+    btn_ok = win.FindName("BtnOk")
+    btn_cancel = win.FindName("BtnCancel")
+
+    if view_count == 1:
+        txt_sub.Text = u"Đã chọn 1 View — Chọn vị trí điểm dưới RonSlit so với Level trong View:"
+    else:
+        txt_sub.Text = u"Đã chọn {} View — Chọn vị trí điểm dưới RonSlit so với Level trong từng View:".format(
+            view_count
+        )
+
+    txt_offset.Text = _format_num_str(saved_offset)
+    if saved_mode == u"sweep":
+        rb_sweep.IsChecked = True
+    else:
+        rb_fixed.IsChecked = True
+
+    state = {"confirmed": False, "offset_mm": None, "mode": saved_mode}
+
+    def _sync_enabled(sender=None, args=None):
+        is_fixed = bool(rb_fixed.IsChecked)
+        txt_offset.IsEnabled = is_fixed
+        if is_fixed:
+            txt_offset.Focus()
+            txt_offset.SelectAll()
+
+    rb_fixed.Checked += _sync_enabled
+    rb_sweep.Checked += _sync_enabled
+
+    def _on_ok(sender, args):
+        if bool(rb_sweep.IsChecked):
+            state["confirmed"] = True
+            state["mode"] = u"sweep"
+            state["offset_mm"] = None
+            win.DialogResult = True
+            win.Close()
+            return
+
+        raw = to_unicode(txt_offset.Text).strip().replace(u",", u".")
+        try:
+            val_mm = float(raw)
+        except Exception:
+            txt_error.Text = u"Vui lòng nhập số hợp lệ (ví dụ: 0, 60, 100, 150...)."
+            txt_error.Visibility = Visibility.Visible
+            txt_offset.Focus()
+            txt_offset.SelectAll()
+            return
+
+        state["confirmed"] = True
+        state["mode"] = u"fixed"
+        state["offset_mm"] = val_mm
+        win.DialogResult = True
+        win.Close()
+
+    def _on_cancel(sender, args):
+        win.DialogResult = False
+        win.Close()
+
+    btn_ok.Click += _on_ok
+    btn_cancel.Click += _on_cancel
+
+    def _on_loaded(sender, args):
+        _sync_enabled()
+
+    win.Loaded += _on_loaded
+
+    res = win.ShowDialog()
+    if not res or not state["confirmed"]:
+        return False, None
+
+    try:
+        cfg.bottom_mode = state["mode"]
+        if state["offset_mm"] is not None:
+            cfg.bottom_offset_mm = float(state["offset_mm"])
+        script.save_config()
+    except Exception:
+        pass
+
+    return True, state["offset_mm"]
+
+
 def main():
     # Shift + Click -> Xuất file JSON tạm phân tích Sheet mẫu A17-3 展開図 Copy 1 Copy 1
     if EXEC_PARAMS.config_mode:
@@ -203,6 +407,10 @@ def main():
     if symbol is None:
         return
 
+    confirmed, bottom_offset_mm = ask_bottom_offset_option(len(target_views))
+    if not confirmed:
+        return
+
     per_view_stats = []
     t = Transaction(doc, "RonSlit 2D")
     try:
@@ -216,7 +424,7 @@ def main():
             doc.Regenerate()
 
         for view in target_views:
-            st = sync_view_ronslit(doc, view, symbol)
+            st = sync_view_ronslit(doc, view, symbol, bottom_offset_mm=bottom_offset_mm)
             per_view_stats.append(st)
 
         t.Commit()
@@ -240,10 +448,17 @@ def main():
     total_openings = sum(s["openings"] for s in per_view_stats)
     total_excluded = sum(s["excluded"] for s in per_view_stats)
 
+    if bottom_offset_mm is None:
+        bottom_desc = u"Tự động theo mép trên Wall: Sweep (巾木)"
+    else:
+        sign_str = u"+" if bottom_offset_mm >= 0 else u""
+        bottom_desc = u"Cách Level trong View {}{} mm".format(sign_str, _format_num_str(bottom_offset_mm))
+
     lines = [
         u"Đã xử lý {} View — {} cửa hợp lệ (bỏ qua {} cửa トイレブース/パーティション).".format(
             len(per_view_stats), total_openings, total_excluded
         ),
+        u"- Đáy RonSlit: {}".format(bottom_desc),
         u"- Đặt mới: {}   |   Cập nhật: {}   |   Giữ nguyên: {}   |   Đã xóa: {}".format(
             total_created, total_updated, total_unchanged, total_deleted
         ),
@@ -257,9 +472,11 @@ def main():
         lines.append(u"Chi tiết theo View:")
         max_show = 15
         for s in per_view_stats[:max_show]:
+            lvl_label = s.get("level_name") or u"Z={}mm".format(_format_num_str(s.get("level_z_mm", 0.0)))
             lines.append(
-                u"- {}: +{} mới, ~{} sửa, ={} giữ, -{} xóa (cửa: {})".format(
+                u"- {} [{}]: +{} mới, ~{} sửa, ={} giữ, -{} xóa (cửa: {})".format(
                     s["view_name"],
+                    lvl_label,
                     s["created"],
                     s["updated"],
                     s["unchanged"],

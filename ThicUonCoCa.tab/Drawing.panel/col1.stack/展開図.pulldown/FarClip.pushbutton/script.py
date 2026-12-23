@@ -104,13 +104,16 @@ def feet_to_mm(ft_value):
 
 
 def natural_sort_key(text):
-    parts = re.split(r"(\d+)", to_unicode(text))
+    parts = re.split(r"([0-9]+)", to_unicode(text))
     key = []
     for p in parts:
-        if p.isdigit():
-            key.append((0, int(p)))
-        else:
-            key.append((1, p.lower()))
+        if p and p.isdigit():
+            try:
+                key.append((0, int(p)))
+                continue
+            except Exception:
+                pass
+        key.append((1, p.lower()))
     return key
 
 

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Geometry analysis, Wall Sweep / Ceiling height resolver, placement,
-Alignment-lock and diff-based sync engine for RonSlit 2D (Revit 2020-2026 / pyRevit).
+Alignment-lock and diff-based sync engine for RonSlit 2D (Revit 2024.3.6 / pyRevit).
 """
 from __future__ import division, print_function
 
@@ -45,6 +45,7 @@ from Autodesk.Revit.DB import (
     SubTransaction,
     Transform,
     UV,
+    UnitTypeId,
     UnitUtils,
     ViewDetailLevel,
     Wall,
@@ -60,16 +61,6 @@ from Autodesk.Revit.DB.ExtensibleStorage import (
     Schema,
     SchemaBuilder,
 )
-
-try:
-    from Autodesk.Revit.DB import UnitTypeId
-except Exception:
-    UnitTypeId = None
-
-try:
-    from Autodesk.Revit.DB import DisplayUnitType
-except Exception:
-    DisplayUnitType = None
 
 
 # ==============================================================================
@@ -130,15 +121,9 @@ class WarningSwallower(IFailuresPreprocessor):
 
 
 def eid_int(eid):
-    if eid is None:
+    if eid is None or eid == ElementId.InvalidElementId:
         return -1
-    try:
-        return int(eid.Value)
-    except Exception:
-        try:
-            return int(eid.IntegerValue)
-        except Exception:
-            return -1
+    return int(eid.Value)
 
 
 def to_unicode(val):
@@ -164,33 +149,11 @@ def normalize_text(val):
 
 
 def mm_to_ft(mm):
-    val = float(mm)
-    if UnitTypeId is not None:
-        try:
-            return UnitUtils.ConvertToInternalUnits(val, UnitTypeId.Millimeters)
-        except Exception:
-            pass
-    if DisplayUnitType is not None:
-        try:
-            return UnitUtils.ConvertToInternalUnits(val, DisplayUnitType.DUT_MILLIMETERS)
-        except Exception:
-            pass
-    return val / 304.8
+    return UnitUtils.ConvertToInternalUnits(float(mm), UnitTypeId.Millimeters)
 
 
 def ft_to_mm(ft):
-    val = float(ft)
-    if UnitTypeId is not None:
-        try:
-            return UnitUtils.ConvertFromInternalUnits(val, UnitTypeId.Millimeters)
-        except Exception:
-            pass
-    if DisplayUnitType is not None:
-        try:
-            return UnitUtils.ConvertFromInternalUnits(val, DisplayUnitType.DUT_MILLIMETERS)
-        except Exception:
-            pass
-    return val * 304.8
+    return UnitUtils.ConvertFromInternalUnits(float(ft), UnitTypeId.Millimeters)
 
 
 def get_el_name(el):
@@ -1008,7 +971,8 @@ def get_view_room_context(doc, view):
     }
 
 
-def get_view_level_z(doc, view, ref_elems):
+def get_view_level_z(doc, view, ref_elems, crop_bounds=None):
+    """Xác định chính xác cao độ Level hiển thị trong View hiện tại (ưu tiên Level trong khung View -> Host -> Link)."""
     try:
         if view.GenLevel is not None and eid_int(view.GenLevel.Id) > 0:
             lvl = doc.GetElement(view.GenLevel.Id)
@@ -1017,21 +981,67 @@ def get_view_level_z(doc, view, ref_elems):
     except Exception:
         pass
 
-    # Gom cao độ Level từ Host (ưu tiên) và bổ sung từ Link (đã transform Z)
-    level_pairs = []  # (z_world, lvl_elem)
-    for lvl in FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Levels).WhereElementIsNotElementType().ToElements():
-        level_pairs.append((lvl.Elevation, lvl))
+    # 1. Thu thập các Level hiển thị trực tiếp trong View (Host) và tất cả Level (Host + Link)
+    view_host_levels = []  # (z_world, lvl_elem, priority=0)
+    seen_host_ids = set()
+    try:
+        for lvl in (
+            FilteredElementCollector(doc, view.Id)
+            .OfCategory(BuiltInCategory.OST_Levels)
+            .WhereElementIsNotElementType()
+            .ToElements()
+        ):
+            if not is_el_hidden_in_view(doc, view, lvl):
+                lid = eid_int(lvl.Id)
+                seen_host_ids.add(lid)
+                view_host_levels.append((lvl.Elevation, lvl, 0))
+    except Exception:
+        pass
+
+    all_level_pairs = list(view_host_levels)
+    for lvl in (
+        FilteredElementCollector(doc)
+        .OfCategory(BuiltInCategory.OST_Levels)
+        .WhereElementIsNotElementType()
+        .ToElements()
+    ):
+        if eid_int(lvl.Id) not in seen_host_ids:
+            all_level_pairs.append((lvl.Elevation, lvl, 1))
+
     for ctx in _ACTIVE_LINK_CTXS:
         try:
             tf = ctx["tf"]
-            for lvl in FilteredElementCollector(ctx["link_doc"]).OfCategory(BuiltInCategory.OST_Levels).WhereElementIsNotElementType().ToElements():
+            for lvl in (
+                FilteredElementCollector(ctx["link_doc"])
+                .OfCategory(BuiltInCategory.OST_Levels)
+                .WhereElementIsNotElementType()
+                .ToElements()
+            ):
                 register_el_ctx(lvl, ctx)
                 z_w = tf.OfPoint(XYZ(0.0, 0.0, lvl.Elevation)).Z
-                level_pairs.append((z_w, lvl))
+                all_level_pairs.append((z_w, lvl, 2))
         except Exception:
             continue
-    level_pairs.sort(key=lambda x: x[0])
 
+    # 2. Nếu View có CropBox -> ưu tiên Level nằm trực tiếp trong phạm vi Z của CropBox View đó
+    if crop_bounds is not None and all_level_pairs:
+        z_crop_min = point_from_uv(view, 0.0, crop_bounds[2], 0.0).Z
+        z_crop_max = point_from_uv(view, 0.0, crop_bounds[3], 0.0).Z
+        in_crop = [
+            lp for lp in all_level_pairs
+            if (z_crop_min - mm_to_ft(50.0)) <= lp[0] <= (z_crop_max - mm_to_ft(400.0))
+        ]
+        if in_crop:
+            # Ưu tiên Level hiển thị trong View (priority 0) trước; nếu có nhiều Level trong khung Crop,
+            # chọn Level gần đáy sàn phòng nhất (thường cao hơn đáy Crop ~150mm)
+            min_prio = min(lp[2] for lp in in_crop)
+            best_tier = [lp for lp in in_crop if lp[2] == min_prio]
+            z_expected = z_crop_min + mm_to_ft(150.0)
+            best_tier.sort(key=lambda lp: (abs(lp[0] - z_expected), lp[0]))
+            return best_tier[0][0], best_tier[0][1]
+
+    # 3. Fallback theo cao độ đáy tường/đối tượng tham chiếu
+    all_level_pairs.sort(key=lambda x: (x[0], x[2]))
     if ref_elems:
         z_mins = []
         for w in ref_elems:
@@ -1042,12 +1052,12 @@ def get_view_level_z(doc, view, ref_elems):
                 z_mins.append(point_from_uv(view, 0.0, uvw[2], 0.0).Z)
         if z_mins:
             z_min_world = min(z_mins)
-            candidates = [lp for lp in level_pairs if lp[0] <= z_min_world + mm_to_ft(50.0)]
+            candidates = [lp for lp in all_level_pairs if lp[0] <= z_min_world + mm_to_ft(50.0)]
             if candidates:
                 return candidates[-1][0], candidates[-1][1]
             return z_min_world, None
-    if level_pairs:
-        return level_pairs[0][0], level_pairs[0][1]
+    if all_level_pairs:
+        return all_level_pairs[0][0], all_level_pairs[0][1]
     return 0.0, None
 
 
@@ -2541,13 +2551,20 @@ def lock_detail_to_edge(doc, view, inst, u_target, edge_refs):
 # ==============================================================================
 # TÍNH TOÁN DANH SÁCH TARGET SLOT & ĐỒNG BỘ TRONG 1 VIEW
 # ==============================================================================
-def _compute_target_slots_for_view(doc, view):
-    """Phân tích View (Host + Revit Link) -> trả về (slots, openings_count, excluded_count)."""
+def _compute_target_slots_for_view(doc, view, bottom_offset_mm=None, return_meta=False):
+    """Phân tích View (Host + Revit Link) -> trả về (slots, openings_count, excluded_count[, level_meta]).
+    - Nếu bottom_offset_mm là số (float): điểm dưới RonSlit = Level của View + bottom_offset_mm (mm).
+    - Nếu bottom_offset_mm là None: tự động bắt điểm dưới theo mép trên Wall: Sweep (巾木) tại từng vị trí.
+    """
     refresh_link_contexts(doc, view)
 
     room_ctx = get_view_room_context(doc, view)
     ref_elems = [e for e in (room_ctx["left_el"], room_ctx["right_el"]) if e is not None] or room_ctx["walls_in_view"]
-    level_z, _ = get_view_level_z(doc, view, ref_elems)
+    level_z, level_elem = get_view_level_z(doc, view, ref_elems, crop_bounds=room_ctx["crop_bounds"])
+    level_meta = {
+        "level_name": get_el_name(level_elem) if level_elem is not None else u"",
+        "level_z_mm": round(ft_to_mm(level_z), 1),
+    }
 
     ceilings_cache = collect_view_ceilings(doc, view)
     default_ceiling_z = get_room_default_ceiling_z(view, level_z, room_ctx, ceilings_cache)
@@ -2588,15 +2605,22 @@ def _compute_target_slots_for_view(doc, view):
         front_curtain_walls.append(w)
 
     if not raw_openings and not front_curtain_walls:
+        if return_meta:
+            return [], 0, 0, level_meta
         return [], 0, 0
 
-    # Thu thập tất cả tường host (Host + Link) để lấy WallSweep đầy đủ
-    host_walls = list(room_ctx["walls_in_view"])
-    for op, _ in raw_openings:
-        hw = get_el_host(op)
-        if isinstance(hw, Wall):
-            host_walls.append(hw)
-    sweeps_cache = collect_view_wall_sweeps(doc, view, extra_host_walls=host_walls)
+    use_fixed_offset = (bottom_offset_mm is not None)
+    fixed_z_bottom = (level_z + mm_to_ft(bottom_offset_mm)) if use_fixed_offset else None
+
+    # Chỉ quét WallSweep khi dùng chế độ tự động theo Wall: Sweep
+    sweeps_cache = []
+    if not use_fixed_offset:
+        host_walls = list(room_ctx["walls_in_view"])
+        for op, _ in raw_openings:
+            hw = get_el_host(op)
+            if isinstance(hw, Wall):
+                host_walls.append(hw)
+        sweeps_cache = collect_view_wall_sweeps(doc, view, extra_host_walls=host_walls)
 
     raw_slots = []
     valid_openings_count = 0
@@ -2665,11 +2689,14 @@ def _compute_target_slots_for_view(doc, view):
                 view, u_edge, w_wall_front, level_z, door_top_z,
                 host_wall, room_ctx, ceilings_cache, default_ceiling_z
             )
-            z_bottom, has_sweep = get_wall_sweep_top_z_at_edge(
-                doc, view, host_wall, camera_side, w_wall_front,
-                u_edge, edge_side, is_door, level_z, z_top, sweeps_cache,
-                room_ctx=room_ctx
-            )
+            if use_fixed_offset:
+                z_bottom, has_sweep = fixed_z_bottom, False
+            else:
+                z_bottom, has_sweep = get_wall_sweep_top_z_at_edge(
+                    doc, view, host_wall, camera_side, w_wall_front,
+                    u_edge, edge_side, is_door, level_z, z_top, sweeps_cache,
+                    room_ctx=room_ctx
+                )
             height_ft = z_top - z_bottom
             if height_ft <= mm_to_ft(50.0):
                 continue
@@ -2719,11 +2746,14 @@ def _compute_target_slots_for_view(doc, view):
                 view, u_edge, cw_w_front, level_z, cw_top_z,
                 cw, room_ctx, ceilings_cache, default_ceiling_z
             )
-            z_bottom, has_sweep = get_wall_sweep_top_z_at_edge(
-                doc, view, cw, None, cw_w_front,
-                u_edge, edge_side, True, level_z, z_top, sweeps_cache,
-                room_ctx=room_ctx
-            )
+            if use_fixed_offset:
+                z_bottom, has_sweep = fixed_z_bottom, False
+            else:
+                z_bottom, has_sweep = get_wall_sweep_top_z_at_edge(
+                    doc, view, cw, None, cw_w_front,
+                    u_edge, edge_side, True, level_z, z_top, sweeps_cache,
+                    room_ctx=room_ctx
+                )
             height_ft = z_top - z_bottom
             if height_ft <= mm_to_ft(50.0):
                 continue
@@ -2753,6 +2783,8 @@ def _compute_target_slots_for_view(doc, view):
             continue
         slots.append(sl)
 
+    if return_meta:
+        return slots, valid_openings_count, excluded_count, level_meta
     return slots, valid_openings_count, excluded_count
 
 
@@ -2934,15 +2966,18 @@ def _update_matched_instance(doc, view, symbol, slot, existing):
     return "updated", inst, locked
 
 
-def sync_view_ronslit(doc, view, symbol):
+def sync_view_ronslit(doc, view, symbol, bottom_offset_mm=None):
     """
-    Đồng bộ toàn bộ family スリット目地 trong 1 View:
-      - Đặt mới cho cửa chưa có + Lock theo viền ngoài khung cửa
-      - Cập nhật nếu cửa bị move / đổi cao độ Sweep hoặc trần / mất Lock
+    Đồng bộ toàn bộ family スリット目地 trong 1 View (Revit 2024.3.6):
+      - Đặt mới cho cửa / Curtain Wall chưa có + Lock theo viền ngoài khung cửa / Mullion
+      - Điểm dưới: cách Level trong View theo bottom_offset_mm (mm), hoặc tự động theo Wall: Sweep nếu None
+      - Cập nhật nếu cửa bị move / đổi khoảng cách đáy / đổi cao độ trần / mất Lock
       - Xóa các family dư, trùng, hoặc cửa đã bị xóa / đổi tường loại trừ
       - Đưa toàn bộ スリット目地 lên trên cùng (BringToFront) để tam giác đỉnh không bị Masking Region che
     """
-    slots, openings_count, excluded_count = _compute_target_slots_for_view(doc, view)
+    slots, openings_count, excluded_count, level_meta = _compute_target_slots_for_view(
+        doc, view, bottom_offset_mm=bottom_offset_mm, return_meta=True
+    )
     existing_items = _collect_existing_slits_in_view(doc, view)
 
     matched_slot_to_existing = {}  # slot_idx -> existing dict
@@ -2994,6 +3029,8 @@ def sync_view_ronslit(doc, view, symbol):
 
     stats = {
         "view_name": to_unicode(view.Name),
+        "level_name": level_meta.get("level_name", u""),
+        "level_z_mm": level_meta.get("level_z_mm", 0.0),
         "openings": openings_count,
         "excluded": excluded_count,
         "created": 0,

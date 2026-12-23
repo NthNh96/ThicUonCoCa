@@ -792,7 +792,199 @@ def get_bb_corners_uv(view, bb, extra_tf=None):
     return u_min, u_max, v_min, v_max, w_min, w_max
 
 
+def _get_view_crop_z_intervals(view):
+    """Lấy danh sách khoảng cao độ (z_min, z_max) của Crop View (hỗ trợ cả Split Crop Region / Split Segment / Custom Crop)."""
+    intervals = []
+    if view is None or (not view.CropBoxActive):
+        return intervals
+
+    # 1. Ưu tiên đọc từ CropRegionShapeManager.GetCropShape() (chính xác tuyệt đối cho mọi loại Split Crop / Custom Crop)
+    try:
+        csm = view.GetCropRegionShapeManager()
+        if csm is not None and csm.CanHaveShape:
+            loops = csm.GetCropShape()
+            if loops and loops.Count > 0:
+                for lp in loops:
+                    zs = []
+                    for c in lp:
+                        try:
+                            zs.append(c.GetEndPoint(0).Z)
+                            zs.append(c.GetEndPoint(1).Z)
+                        except Exception:
+                            continue
+                    if zs:
+                        intervals.append((min(zs), max(zs)))
+    except Exception:
+        pass
+
+    if intervals:
+        return intervals
+
+    # 2. Fallback đọc từ view.CropBox
+    try:
+        cb = view.CropBox
+        if cb is not None:
+            _, _, v_min, v_max, _, _ = get_bb_corners_uv(view, cb)
+            z0 = point_from_uv(view, 0.0, v_min, 0.0).Z
+            z1 = point_from_uv(view, 0.0, v_max, 0.0).Z
+            intervals.append((min(z0, z1), max(z0, z1)))
+    except Exception:
+        pass
+    return intervals
+
+
+def _level_has_visible_bubble(view, lvl):
+    if lvl is None or (not is_host_el(lvl)):
+        return False
+    try:
+        if lvl.IsBubbleVisibleInView(DB.DatumEnds.End0, view):
+            return True
+    except Exception:
+        pass
+    try:
+        if lvl.IsBubbleVisibleInView(DB.DatumEnds.End1, view):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _is_fl_level_name(lvl):
+    name = to_unicode(get_el_name(lvl)).upper()
+    if not name:
+        return False
+    if u"FL" in name and (u"SL" not in name) and (u"CH" not in name) and (u"CL" not in name):
+        return True
+    return False
+
+
+def _pick_best_visible_level(candidates, crop_z_min, crop_z_max):
+    """Chọn đúng 1 Level đáy phòng từ danh sách Level đang hiển thị trong Crop View."""
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+
+    # Nếu Crop View thấy nhiều Level (VD: cả 2FL ở sàn và 3FL ở trần), chỉ lấy các Level ở nửa dưới Crop View
+    pool = list(candidates)
+    if crop_z_min is not None and crop_z_max is not None and (crop_z_max - crop_z_min) > mm_to_ft(500.0):
+        z_mid = crop_z_min + 0.55 * (crop_z_max - crop_z_min)
+        lower_half = [c for c in pool if c["z"] <= z_mid]
+        if lower_half:
+            pool = lower_half
+
+    if len(pool) == 1:
+        return pool[0]
+
+    # Nếu có >= 2 Level cùng nằm ở nửa dưới (VD: 1SL và 1FL), ưu tiên Level có bật tên (bubble) & tên FL
+    with_bubble = [c for c in pool if c["has_bubble"]]
+    if with_bubble:
+        pool = with_bubble
+    if len(pool) == 1:
+        return pool[0]
+
+    fl_only = [c for c in pool if _is_fl_level_name(c["level"])]
+    if fl_only:
+        pool = fl_only
+    if len(pool) == 1:
+        return pool[0]
+
+    # Trong cùng vùng đáy sát nhau (VD 1SL thấp hơn 1FL 100mm), ưu tiên Level cao hơn nếu chênh <= 400mm;
+    # nếu chênh lớn hơn (2 tầng khác nhau), lấy Level thấp hơn (tầng đáy của view)
+    pool.sort(key=lambda c: c["z"])
+    if (pool[-1]["z"] - pool[0]["z"]) <= mm_to_ft(400.0):
+        return pool[-1]
+    return pool[0]
+
+
 def get_view_level_z(view, elems):
+    """Ưu tiên tuyệt đối Level đang thực sự hiển thị (thấy tên/đường Level) bên trong Crop View
+    của Elevation (hỗ trợ cả view thường và view Split Segment / Split Crop Region).
+    """
+    crop_intervals = _get_view_crop_z_intervals(view)
+    crop_z_min = min([iv[0] for iv in crop_intervals]) if crop_intervals else None
+    crop_z_max = max([iv[1] for iv in crop_intervals]) if crop_intervals else None
+    z_tol = mm_to_ft(50.0)
+
+    def _z_in_crop(z_val):
+        if not crop_intervals:
+            return True
+        for z0, z1 in crop_intervals:
+            if (z0 - z_tol) <= z_val <= (z1 + z_tol):
+                return True
+        return False
+
+    # 1. Quét tất cả Host Level đang thực sự HIỂN THỊ trong view hiện tại
+    visible_in_crop = []
+    visible_any = []
+    if not _is_cat_hidden_in_view(view, BuiltInCategory.OST_Levels):
+        try:
+            view_levels = FilteredElementCollector(doc, view.Id).OfClass(DB.Level).ToElements()
+        except Exception:
+            view_levels = []
+
+        for lv in view_levels:
+            try:
+                if is_el_hidden_in_view(view, lv):
+                    continue
+                z_val = lv.Elevation
+                item = {
+                    "z": z_val,
+                    "level": lv,
+                    "has_bubble": _level_has_visible_bubble(view, lv),
+                    "is_host": True,
+                }
+                visible_any.append(item)
+                if _z_in_crop(z_val):
+                    visible_in_crop.append(item)
+            except Exception:
+                continue
+
+    # Ưu tiên 1A: Host Level hiển thị trong Crop View và CÓ bật tên Level (bubble)
+    bubble_in_crop = [c for c in visible_in_crop if c["has_bubble"]]
+    if bubble_in_crop:
+        chosen = _pick_best_visible_level(bubble_in_crop, crop_z_min, crop_z_max)
+        if chosen is not None:
+            return chosen["z"], chosen["level"]
+
+    # Ưu tiên 1B: Nếu Host không có Level bật tên trong Crop View, kiểm tra Linked Level nằm trong Crop View
+    link_in_crop = []
+    if _ACTIVE_LINK_CTXS:
+        for ctx in _ACTIVE_LINK_CTXS:
+            try:
+                for lv in FilteredElementCollector(ctx["link_doc"]).OfClass(DB.Level).ToElements():
+                    register_el_ctx(lv, ctx)
+                    z_w = ctx["tf"].OfPoint(XYZ(0.0, 0.0, lv.Elevation)).Z
+                    if _z_in_crop(z_w):
+                        link_in_crop.append({
+                            "z": z_w,
+                            "level": lv,
+                            "has_bubble": True,
+                            "is_host": False,
+                        })
+            except Exception:
+                continue
+
+    if visible_in_crop:
+        chosen = _pick_best_visible_level(visible_in_crop, crop_z_min, crop_z_max)
+        if chosen is not None:
+            return chosen["z"], chosen["level"]
+
+    if link_in_crop:
+        chosen = _pick_best_visible_level(link_in_crop, crop_z_min, crop_z_max)
+        if chosen is not None:
+            return chosen["z"], chosen["level"]
+
+    # Ưu tiên 2: Level hiển thị trong view gần vùng Crop View nhất (khi đường Level nằm sát ngay dưới đáy Crop)
+    if visible_any and crop_z_min is not None:
+        near_below = [c for c in visible_any if c["z"] <= crop_z_min + mm_to_ft(200.0)]
+        if near_below:
+            chosen = max(near_below, key=lambda c: c["z"])
+            return chosen["z"], chosen["level"]
+        chosen = min(visible_any, key=lambda c: abs(c["z"] - crop_z_min))
+        return chosen["z"], chosen["level"]
+
+    # Fallback cuối: dùng GenLevel hoặc toàn bộ Level trong doc/link
     if view.GenLevel and eid_int(view.GenLevel.Id) > 0:
         lvl = doc.GetElement(view.GenLevel.Id)
         if isinstance(lvl, DB.Level):
@@ -2217,6 +2409,7 @@ def step3_4_5_build_inner_and_outer_loops(view, left_b, right_b, level_z, floor_
         "u_right": u2,
         "v_bottom": v4,
         "v_top": v3,
+        "origin": view.Origin,
     }
     outer_bounds = {
         "u_left": u_out_min,
@@ -2241,23 +2434,132 @@ class _SilentSketchFailures(DB.IFailuresPreprocessor):
         return DB.FailureProcessingResult.Continue
 
 
-def create_masking_region_with_two_loops(view, inner_loop, outer_loop, mask_line_style):
-    if not inner_loop or not outer_loop:
+def build_planar_rect_loop_in_view(view, u_min, u_max, v_min, v_max, reverse=False, ref_origin=None):
+    """Dựng vòng chữ nhật phẳng tuyệt đối trên mặt phẳng detail sketch plane hiện hành của view."""
+    if u_max <= u_min + mm_to_ft(20.0) or v_max <= v_min + mm_to_ft(20.0):
         return None
 
-    loops = List[CurveLoop]()
-    loops.Add(outer_loop)
-    loops.Add(inner_loop)
+    try:
+        n_dir = view.ViewDirection.Normalize()
+        r_raw = view.RightDirection
+        r_proj = r_raw - n_dir * r_raw.DotProduct(n_dir)
+        if r_proj.GetLength() <= 1e-9:
+            return None
+        r_dir = r_proj.Normalize()
+        u_dir = n_dir.CrossProduct(r_dir)
+        if u_dir.GetLength() <= 1e-9:
+            return None
+        u_dir = u_dir.Normalize()
+        if u_dir.DotProduct(view.UpDirection) < 0.0:
+            u_dir = -u_dir
+
+        plane_orig = view.Origin
+        try:
+            sp = view.SketchPlane
+            if sp is not None:
+                pl = sp.GetPlane()
+                if pl is not None and abs(pl.Normal.DotProduct(n_dir)) > 0.9999:
+                    plane_orig = pl.Origin
+        except Exception:
+            pass
+
+        base_orig = ref_origin if ref_origin is not None else view.Origin
+        orig = base_orig - n_dir * (base_orig - plane_orig).DotProduct(n_dir)
+    except Exception:
+        return build_rect_loop(view, u_min, u_max, v_min, v_max)
+
+    def _pt(u, v):
+        return orig + r_dir * u + u_dir * v
+
+    p_bl = _pt(u_min, v_min)
+    p_br = _pt(u_max, v_min)
+    p_tr = _pt(u_max, v_max)
+    p_tl = _pt(u_min, v_max)
+
+    if reverse:
+        corners = (p_bl, p_tl, p_tr, p_br)
+    else:
+        corners = (p_bl, p_br, p_tr, p_tl)
+
+    loop = CurveLoop()
+    for i in range(4):
+        ln = safe_create_line(corners[i], corners[(i + 1) % 4])
+        if ln is None:
+            return None
+        loop.Append(ln)
+    if loop.IsOpen():
+        return None
+    return loop
+
+
+def create_masking_region_with_two_loops(
+    view, inner_loop, outer_loop, mask_line_style, inner_bounds=None, outer_bounds=None
+):
+    candidate_pairs = []
+
+    # Ưu tiên dựng lại 2 vòng phẳng tuyệt đối trên mặt phẳng view SAU khi đã chỉnh CropBox & Regenerate
+    if inner_bounds is not None and outer_bounds is not None:
+        in_u0 = float(inner_bounds["u_left"])
+        in_u1 = float(inner_bounds["u_right"])
+        in_v0 = float(inner_bounds["v_bottom"])
+        in_v1 = float(inner_bounds["v_top"])
+
+        min_margin = mm_to_ft(50.0)
+        out_u0 = min(float(outer_bounds["u_left"]), in_u0 - min_margin)
+        out_u1 = max(float(outer_bounds["u_right"]), in_u1 + min_margin)
+        out_v0 = min(float(outer_bounds["v_bottom"]), in_v0 - min_margin)
+        out_v1 = max(float(outer_bounds["v_top"]), in_v1 + min_margin)
+
+        ref_orig = inner_bounds.get("origin")
+        out_ccw = build_planar_rect_loop_in_view(view, out_u0, out_u1, out_v0, out_v1, reverse=False, ref_origin=ref_orig)
+        in_cw = build_planar_rect_loop_in_view(view, in_u0, in_u1, in_v0, in_v1, reverse=True, ref_origin=ref_orig)
+        in_ccw = build_planar_rect_loop_in_view(view, in_u0, in_u1, in_v0, in_v1, reverse=False, ref_origin=ref_orig)
+
+        if out_ccw is not None and in_cw is not None:
+            candidate_pairs.append((out_ccw, in_cw))
+        if out_ccw is not None and in_ccw is not None:
+            candidate_pairs.append((out_ccw, in_ccw))
+
+    if outer_loop is not None and inner_loop is not None:
+        candidate_pairs.append((outer_loop, inner_loop))
+
+    if not candidate_pairs:
+        return None
 
     region = None
-    if hasattr(FilledRegion, "CreateMaskingRegion"):
-        region = FilledRegion.CreateMaskingRegion(doc, view.Id, loops)
-    else:
-        fr_type = get_filled_region_type(FILLED_REGION_FALLBACK_TYPE)
-        if fr_type:
-            region = FilledRegion.Create(doc, fr_type.Id, view.Id, loops)
+    last_err = None
 
-    if region is not None and mask_line_style is not None:
+    for out_l, in_l in candidate_pairs:
+        loops = List[CurveLoop]()
+        loops.Add(out_l)
+        loops.Add(in_l)
+
+        if hasattr(FilledRegion, "CreateMaskingRegion"):
+            try:
+                region = FilledRegion.CreateMaskingRegion(doc, view.Id, loops)
+                if region is not None:
+                    break
+            except Exception as ex:
+                last_err = ex
+
+        fr_type = get_filled_region_type(FILLED_REGION_FALLBACK_TYPE)
+        if fr_type is not None:
+            try:
+                region = FilledRegion.Create(doc, fr_type.Id, view.Id, loops)
+                if region is not None:
+                    break
+            except Exception as ex:
+                last_err = ex
+
+    if region is None:
+        output.print_md(
+            u"- **{}**: Không tạo được Masking Region ({}).".format(
+                to_unicode(view.Name), to_unicode(last_err)
+            )
+        )
+        return None
+
+    if mask_line_style is not None:
         try:
             region.SetLineStyleId(mask_line_style.Id)
         except Exception:
@@ -5172,7 +5474,10 @@ def process_elevation(
     )
 
     # 6. Tạo Masking Region (line style 0-3, đáy trùng Level, đỉnh trùng trần cao nhất bị cắt) SAU khi tạo xong Dimension
-    region = create_masking_region_with_two_loops(view, inner_loop, outer_loop, mask_line_style)
+    region = create_masking_region_with_two_loops(
+        view, inner_loop, outer_loop, mask_line_style,
+        inner_bounds=inner_bounds, outer_bounds=outer_bounds
+    )
     centerline_ids = List[DB.ElementId]()
     for item in outer_refs:
         dc = item.get("detail_curve")
@@ -5402,40 +5707,92 @@ def main():
     room_tag_type = tag_cfg.get("room_sym")
 
     pending_invisible_edges = []
+    ok_count = 0
+    err_count = 0
 
     tg = DB.TransactionGroup(doc, u"Triển khai 2D Elevation phòng (展開図)")
     tg.Start()
     try:
-        with revit.Transaction("Triển khai 2D Elevation phòng (展開図)"):
-            activated_any = False
-            for sym in (door_tag_sym, window_tag_sym, multicat_tag_sym, room_tag_type):
-                if sym and not sym.IsActive:
+        # 1. Kích hoạt các Tag Symbol trước trong 1 Transaction nhỏ
+        need_activate = [
+            sym for sym in (door_tag_sym, window_tag_sym, multicat_tag_sym, room_tag_type)
+            if sym and (not sym.IsActive)
+        ]
+        if need_activate:
+            t_act = DB.Transaction(doc, u"Kích hoạt Tag Symbol (展開図)")
+            t_act.Start()
+            try:
+                for sym in need_activate:
                     sym.Activate()
-                    activated_any = True
-            if activated_any:
                 doc.Regenerate()
+                t_act.Commit()
+            except Exception:
+                if t_act.HasStarted():
+                    t_act.RollBack()
 
-            for v in views:
+        # 2. Chạy từng View trong Transaction riêng biệt -> 1 view lỗi không bao giờ dừng hay rollback các view khác
+        for v in views:
+            v_name = to_unicode(v.Name)
+            t_view = DB.Transaction(doc, u"展開図: {}".format(v_name))
+            t_view.Start()
+            try:
+                fho = t_view.GetFailureHandlingOptions()
+                fho.SetFailuresPreprocessor(_SilentSketchFailures())
+                t_view.SetFailureHandlingOptions(fho)
+
                 inv_task = process_elevation(
                     v, mask_line_style, dim_type, door_tag_sym, window_tag_sym, multicat_tag_sym,
                     room_tag_type=room_tag_type
                 )
-                if inv_task:
-                    pending_invisible_edges.append(inv_task)
-
-        if pending_invisible_edges and invisible_line_style is not None:
-            for inv_task in pending_invisible_edges:
-                apply_invisible_edges_to_masking_region(
-                    inv_task["view"],
-                    inv_task["region"],
-                    inv_task["invisible_us"],
-                    inv_task["v_bottom"],
-                    inv_task["v_top"],
-                    invisible_line_style,
-                    centerline_ids=inv_task.get("centerline_ids")
+                status = t_view.Commit()
+                if status == DB.TransactionStatus.Committed:
+                    ok_count += 1
+                    if inv_task:
+                        pending_invisible_edges.append(inv_task)
+                else:
+                    err_count += 1
+                    output.print_md(
+                        u"- **{}**: Không thể commit thay đổi (đã bỏ qua view này, tiếp tục các view sau).".format(v_name)
+                    )
+            except Exception as ex:
+                err_count += 1
+                try:
+                    if t_view.HasStarted():
+                        t_view.RollBack()
+                except Exception:
+                    pass
+                output.print_md(
+                    u"- **{}**: Lỗi khi triển khai 2D (đã bỏ qua view này, tiếp tục các view sau): {}".format(
+                        v_name, to_unicode(ex)
+                    )
                 )
 
+        # 3. Áp dụng nét ẩn cạnh Room Separator cho từng Masking Region (bọc riêng từng view)
+        if pending_invisible_edges and invisible_line_style is not None:
+            for inv_task in pending_invisible_edges:
+                try:
+                    apply_invisible_edges_to_masking_region(
+                        inv_task["view"],
+                        inv_task["region"],
+                        inv_task["invisible_us"],
+                        inv_task["v_bottom"],
+                        inv_task["v_top"],
+                        invisible_line_style,
+                        centerline_ids=inv_task.get("centerline_ids")
+                    )
+                except Exception as ex:
+                    output.print_md(
+                        u"- **{}**: Bỏ qua bước ẩn cạnh Room Separator do lỗi: {}".format(
+                            to_unicode(inv_task["view"].Name), to_unicode(ex)
+                        )
+                    )
+
         tg.Assimilate()
+
+        if err_count > 0:
+            output.print_md(
+                u"\n**Tổng kết:** {} view thành công / {} view bị bỏ qua do lỗi.".format(ok_count, err_count)
+            )
     except Exception:
         try:
             if tg.HasStarted():

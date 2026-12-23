@@ -1,11 +1,14 @@
 # -*- coding: utf-8 -*-
 """
-Copy Project Parameter sang Family được chọn (Revit 2024 - pyRevit 7.0).
+Copy Project / Shared Parameter (từ Project hiện tại hoặc file Revit Link)
+sang Family được chọn (Revit 2024 - pyRevit 7.0).
 - Single-file script.py (không cần ui.xaml)
+- Hỗ trợ đọc cả Project Parameter & Shared Parameter (kể cả biến bị mờ) từ Host và mọi file Revit Link đang load
+- Giữ nguyên GUID gốc của Shared Parameter khi ghi vào file .txt và nạp vào Family
 - Hỗ trợ mọi Loadable Family: Room Tag, Area Tag, Space Tag, Independent Tag, FamilyInstance...
 - Chọn đối tượng trực tiếp bằng PickObjects (Finish / Cancel)
 - Highlight xanh lá RGB(0, 255, 0) các đối tượng đã chọn
-- Tự nhớ danh sách parameter đã chọn ở lần chạy trước
+- Tự nhớ nguồn file và danh sách parameter đã chọn ở lần chạy trước
 """
 
 from __future__ import unicode_literals
@@ -34,6 +37,15 @@ def get_id_val(elem_id):
             return int(elem_id.IntegerValue)
         except Exception:
             return -1
+
+
+def is_empty_forge_type(ftype):
+    if ftype is None:
+        return True
+    try:
+        return ftype.Empty()
+    except Exception:
+        return False
 
 
 def get_editable_family(elem):
@@ -94,8 +106,14 @@ class CustomFamilyLoadOptions(DB.IFamilyLoadOptions):
 
 class ParamListItem(forms.TemplateListItem):
     """Bọc item cho SelectFromList để tự động tick sẵn lựa chọn lần trước."""
+    def __init__(self, orig_item, checked=False, show_source=False):
+        self._show_source = show_source
+        super(ParamListItem, self).__init__(orig_item, checked=checked)
+
     @property
     def name(self):
+        if self._show_source:
+            return "[{}] {}".format(self.item["source_short"], self.item["display"])
         return self.item["display"]
 
 
@@ -123,16 +141,61 @@ def highlight_elements(view, elem_ids, enable=True):
 
 
 # ------------------------------------------------------------------------------
-# 3. Đọc danh sách Project Parameters từ Document
+# 3. Đọc danh sách Project / Shared Parameters từ Host & Revit Link
 # ------------------------------------------------------------------------------
-def get_project_parameters():
-    """Trả về list dict chứa thông tin các Project Parameter (Instance/Type)."""
-    params_info = []
-    bindings = doc.ParameterBindings
-    it = bindings.ForwardIterator()
-    it.Reset()
+def get_loaded_link_docs():
+    """Trả về danh sách (link_title, link_doc) của các file Revit Link đang load (không trùng lặp)."""
+    links = []
+    seen_keys = set()
+    collector = DB.FilteredElementCollector(doc).OfClass(DB.RevitLinkInstance)
+    for inst in collector:
+        try:
+            ldoc = inst.GetLinkDocument()
+        except Exception:
+            ldoc = None
+        if ldoc is None:
+            continue
+        key = ldoc.PathName or ldoc.Title or inst.Name
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        title = ldoc.Title or inst.Name
+        links.append((title, ldoc))
+    links.sort(key=lambda x: x[0].lower())
+    return links
 
-    while it.MoveNext():
+
+def format_categories(binding):
+    cat_names = []
+    try:
+        for cat in binding.Categories:
+            if cat is not None and cat.Name:
+                cat_names.append(cat.Name)
+    except Exception:
+        pass
+    cat_names.sort(key=lambda x: x.lower())
+    if not cat_names:
+        return ""
+    if len(cat_names) <= 2:
+        return ", ".join(cat_names)
+    return "{}, {} (+{})".format(cat_names[0], cat_names[1], len(cat_names) - 2)
+
+
+def get_parameters_from_doc(target_doc, source_label, source_short):
+    """Đọc toàn bộ Project Parameter và SharedParameterElement từ một Document (Host hoặc Link)."""
+    params_info = []
+    seen_def_ids = set()
+    seen_guids = set()
+
+    # 3.1. Duyệt ParameterBindings (Project Parameters & Shared Project Parameters)
+    try:
+        bindings = target_doc.ParameterBindings
+        it = bindings.ForwardIterator()
+        it.Reset()
+    except Exception:
+        it = None
+
+    while it is not None and it.MoveNext():
         defn = it.Key
         binding = it.Current
         if not defn or not binding:
@@ -141,25 +204,39 @@ def get_project_parameters():
         is_instance = isinstance(binding, DB.InstanceBinding)
         param_name = defn.Name
 
-        # Lấy DataType (SpecTypeId) và GroupTypeId chuẩn Revit 2024
         try:
             data_type = defn.GetDataType()
         except Exception:
+            data_type = None
+        if is_empty_forge_type(data_type):
             data_type = DB.SpecTypeId.String.Text
 
         try:
             group_type = defn.GetGroupTypeId()
         except Exception:
+            group_type = None
+        if is_empty_forge_type(group_type):
             group_type = DB.GroupTypeId.Data
 
-        # Kiểm tra xem có phải Shared Parameter không
         shared_elem = None
         guid = None
         if isinstance(defn, DB.InternalDefinition):
-            pe = doc.GetElement(defn.Id)
+            def_id_val = get_id_val(defn.Id)
+            if def_id_val != -1:
+                seen_def_ids.add(def_id_val)
+            pe = target_doc.GetElement(defn.Id)
             if isinstance(pe, DB.SharedParameterElement):
                 shared_elem = pe
                 guid = pe.GuidValue
+                seen_guids.add(str(guid))
+
+        cat_text = format_categories(binding)
+        meta_parts = [
+            "Instance" if is_instance else "Type",
+            "Shared" if shared_elem else "Project"
+        ]
+        if cat_text:
+            meta_parts.append(cat_text)
 
         params_info.append({
             "name": param_name,
@@ -168,12 +245,59 @@ def get_project_parameters():
             "group_type": group_type,
             "is_shared": shared_elem is not None,
             "guid": guid,
-            "display": "{} [{} | {}]".format(
-                param_name,
-                "Instance" if is_instance else "Type",
-                "Shared" if shared_elem else "Project"
-            )
+            "source_label": source_label,
+            "source_short": source_short,
+            "display": "{} [{}]".format(param_name, " | ".join(meta_parts))
         })
+
+    # 3.2. Quét thêm SharedParameterElement tự do (Shared Parameter nằm trong Family của Host/Link)
+    try:
+        sp_elems = DB.FilteredElementCollector(target_doc).OfClass(DB.SharedParameterElement)
+    except Exception:
+        sp_elems = []
+
+    for spe in sp_elems:
+        try:
+            spe_id_val = get_id_val(spe.Id)
+            guid = spe.GuidValue
+            guid_str = str(guid)
+            if spe_id_val in seen_def_ids or guid_str in seen_guids:
+                continue
+
+            defn = spe.GetDefinition()
+            if defn is None or not defn.Name:
+                continue
+
+            try:
+                data_type = defn.GetDataType()
+            except Exception:
+                data_type = None
+            if is_empty_forge_type(data_type):
+                data_type = DB.SpecTypeId.String.Text
+
+            try:
+                group_type = defn.GetGroupTypeId()
+            except Exception:
+                group_type = None
+            if is_empty_forge_type(group_type):
+                group_type = DB.GroupTypeId.Data
+
+            seen_def_ids.add(spe_id_val)
+            seen_guids.add(guid_str)
+
+            params_info.append({
+                "name": defn.Name,
+                "is_instance": True,
+                "data_type": data_type,
+                "group_type": group_type,
+                "is_shared": True,
+                "guid": guid,
+                "source_label": source_label,
+                "source_short": source_short,
+                "display": "{} [Instance | Shared (Family)]".format(defn.Name)
+            })
+        except Exception:
+            continue
 
     params_info.sort(key=lambda x: x["name"].lower())
     return params_info
@@ -257,24 +381,67 @@ def get_or_create_external_def(sp_file, p_info, orig_sp_path, temp_files_to_clea
 # 5. Main Execution
 # ------------------------------------------------------------------------------
 def main():
-    # Bước 1: Lấy danh sách Project Parameters
-    all_params = get_project_parameters()
-    if not all_params:
-        forms.alert("Project hiện tại không có Project Parameter nào để copy.", exitscript=True)
-
-    # Khôi phục lựa chọn gần nhất (tự tick sẵn trong danh sách)
+    # Bước 1: Quét Parameter từ Host và tất cả file Revit Link đang load
     last_selected = set(getattr(config, "last_selected_params", []) or [])
-    list_items = [
-        ParamListItem(p, checked=(p["name"] in last_selected))
-        for p in all_params
-    ]
+    last_source = getattr(config, "last_param_source", None)
 
-    selected_raw = forms.SelectFromList.show(
-        list_items,
-        title="Chọn Project Parameter cần copy sang Family",
-        multiselect=True,
-        button_name="Tiếp tục chọn Family"
-    )
+    host_title = doc.Title or "Current Project"
+    host_label = "Host: {}".format(host_title)
+    host_params = get_parameters_from_doc(doc, host_label, "Host")
+
+    link_docs = get_loaded_link_docs()
+    groups = {}
+    all_combined = []
+
+    if host_params:
+        groups[host_label] = [
+            ParamListItem(p, checked=(p["name"] in last_selected), show_source=False)
+            for p in host_params
+        ]
+        all_combined.extend(host_params)
+
+    for link_title, ldoc in link_docs:
+        link_label = "Link: {}".format(link_title)
+        link_params = get_parameters_from_doc(ldoc, link_label, "Link: " + link_title)
+        if link_params:
+            groups[link_label] = [
+                ParamListItem(p, checked=(p["name"] in last_selected), show_source=False)
+                for p in link_params
+            ]
+            all_combined.extend(link_params)
+
+    if not groups:
+        forms.alert(
+            "Không tìm thấy Project Parameter hay Shared Parameter nào trong Project và các file Revit Link.",
+            exitscript=True
+        )
+
+    if len(groups) > 1:
+        all_label = "Tất cả (Host + Revit Link)"
+        all_combined.sort(key=lambda x: (x["name"].lower(), x["source_short"].lower()))
+        groups[all_label] = [
+            ParamListItem(p, checked=(p["name"] in last_selected), show_source=True)
+            for p in all_combined
+        ]
+        default_grp = last_source if last_source in groups else (
+            host_label if host_label in groups else sorted(groups.keys())[0]
+        )
+        selected_raw = forms.SelectFromList.show(
+            groups,
+            title="Chọn Parameter cần copy sang Family (Host / Revit Link)",
+            group_selector_title="Nguồn file:",
+            default_group=default_grp,
+            multiselect=True,
+            button_name="Tiếp tục chọn Family"
+        )
+    else:
+        only_items = list(groups.values())[0]
+        selected_raw = forms.SelectFromList.show(
+            only_items,
+            title="Chọn Parameter cần copy sang Family",
+            multiselect=True,
+            button_name="Tiếp tục chọn Family"
+        )
 
     if not selected_raw:
         return
@@ -286,6 +453,11 @@ def main():
 
     # Lưu cấu hình cho lần sau
     config.last_selected_params = [p["name"] for p in selected_params]
+    sources_used = {p["source_label"] for p in selected_params}
+    if len(sources_used) == 1:
+        config.last_param_source = list(sources_used)[0]
+    elif len(groups) > 1:
+        config.last_param_source = "Tất cả (Host + Revit Link)"
     script.save_config()
 
     # Bước 2: Chọn đối tượng Family / Room Tag trực tiếp trên view (PickObjects)
@@ -341,6 +513,9 @@ def main():
 
         if not ext_defs:
             forms.alert("Không thể chuẩn bị định nghĩa parameter nào.", exitscript=True)
+
+        if orig_sp_path:
+            output.print_md("**File Shared Parameter (.txt):** `{}`".format(orig_sp_path))
 
         # Bước 4: Mở từng Family (bao gồm Room Tag), thêm Parameter và Load lại vào Project
         load_opts = CustomFamilyLoadOptions()

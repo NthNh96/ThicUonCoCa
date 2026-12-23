@@ -1,0 +1,8 @@
+title: "Layout"
+tooltip: >-
+  Tự động sắp xếp các Viewport được chọn nằm gọn trong khung viền trong của Sheet
+  (chuẩn Revit 2024.3.6, hỗ trợ cả file Revit Host và file Revit Link):
+  nhập khoảng cách mép trái Crop View đầu tiên đến khung trong và khoảng cách tên Viewport cách đường Level thấy được;
+  căn thẳng hàng ngang tuyệt đối theo Level của view đầu hàng, thẳng hàng dọc theo mép trái Crop View,
+  cột cuối chạm 0 vào khung trong và chia tỷ lệ dọc 1/2 : 1 : 1/2.
+context: doc-project

@@ -15,6 +15,7 @@ from Autodesk.Revit.DB import (
     Options,
     PolyLine,
     Solid,
+    StorageType,
     Transaction,
     UnitTypeId,
     UnitUtils,
@@ -32,22 +33,21 @@ from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
 
 
 FALLBACK_FRAME_MARGIN_MM = 10.0
-LEVEL_ROW_Y_TOL_MM = 2.0
-LEVEL_HORIZ_Y_TOL_MM = 0.5
+LEVEL_ROW_Y_TOL_MM = 2.5
+LEVEL_CROSS_ID_Y_TOL_MM = 0.5
+LEVEL_HORIZ_Y_TOL_MM = 2.0
 MIN_SEG_SHEET_MM = 1.0
 MOVE_EPSILON_FT = 1e-5
 
 
 def eid_int(eid):
+    """Lấy giá trị 64-bit của ElementId chuẩn Revit 2024."""
     if eid is None:
         return -1
     try:
         return int(eid.Value)
     except Exception:
-        try:
-            return int(eid.IntegerValue)
-        except Exception:
-            return -1
+        return -1
 
 
 def mm_to_ft(mm):
@@ -61,6 +61,8 @@ def is_supported_level_view(view):
         if view.IsTemplate:
             return False
         if isinstance(view, ViewSection):
+            return True
+        if view.ViewType in (ViewType.Elevation, ViewType.Section, ViewType.Detail):
             return True
     except Exception:
         return False
@@ -218,6 +220,31 @@ def _cluster_axis_segments(axis_intervals, coord_tol_ft):
     return result
 
 
+def _has_sufficient_frame_lines(segs, sheet_w, sheet_h):
+    """Kiểm tra tập đoạn thẳng đọc từ TitleBlock đã đủ đường khung dọc/ngang chính chưa."""
+    if not segs:
+        return False
+    axis_tol = mm_to_ft(1.0)
+    min_seg_len = mm_to_ft(4.0)
+    vert_raw = []
+    horiz_raw = []
+    for p0, p1 in segs:
+        dx = abs(p1.X - p0.X)
+        dy = abs(p1.Y - p0.Y)
+        if dx <= axis_tol and dy >= min_seg_len:
+            vert_raw.append((0.5 * (p0.X + p1.X), min(p0.Y, p1.Y), max(p0.Y, p1.Y)))
+        elif dy <= axis_tol and dx >= min_seg_len:
+            horiz_raw.append((0.5 * (p0.Y + p1.Y), min(p0.X, p1.X), max(p0.X, p1.X)))
+
+    coord_tol = mm_to_ft(0.8)
+    vert_clusters = _cluster_axis_segments(vert_raw, coord_tol)
+    horiz_clusters = _cluster_axis_segments(horiz_raw, coord_tol)
+
+    long_verts = [x for x, span in vert_clusters if span >= sheet_h * 0.65]
+    long_horiz = [y for y, span in horiz_clusters if span >= sheet_w * 0.65]
+    return len(long_verts) >= 3 and len(long_horiz) >= 2
+
+
 def _is_family_elem_visible_for_instance(fam_doc, el, inst):
     try:
         p_vis = el.get_Parameter(BuiltInParameter.IS_VISIBLE_PARAM)
@@ -237,7 +264,135 @@ def _is_family_elem_visible_for_instance(fam_doc, el, inst):
         return True
 
 
-def _collect_segments_from_titleblock_family(doc, tb, out_segs):
+def _sync_family_doc_to_titleblock_instance(fam_doc, tb):
+    """
+    Đồng bộ FamilyType và các tham số Instance (chiều rộng, chiều cao, hiển thị...)
+    của TitleBlock trên Sheet vào fam_doc tạm (không lưu) để đọc chính xác hình học khung Sheet.
+    """
+    fam_mgr = fam_doc.FamilyManager
+    if fam_mgr is None:
+        return
+
+    target_type_name = None
+    try:
+        if tb.Symbol is not None:
+            p_name = tb.Symbol.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM)
+            if p_name is not None and p_name.AsString():
+                target_type_name = p_name.AsString()
+            elif hasattr(tb.Symbol, "Name"):
+                target_type_name = tb.Symbol.Name
+    except Exception:
+        target_type_name = None
+
+    tx = Transaction(fam_doc, "Sync TitleBlock Instance Parameters")
+    tx.Start()
+    try:
+        if target_type_name:
+            try:
+                for ftype in fam_mgr.Types:
+                    if ftype.Name == target_type_name:
+                        fam_mgr.CurrentType = ftype
+                        break
+            except Exception:
+                pass
+
+        if fam_mgr.CurrentType is None:
+            try:
+                fam_mgr.NewType("_TempSync")
+            except Exception:
+                pass
+
+        for fp in fam_mgr.Parameters:
+            try:
+                if fp.IsReadOnly or fp.IsDeterminedByFormula:
+                    continue
+                if getattr(fp, "Formula", None):
+                    continue
+
+                inst_p = None
+                try:
+                    bip = getattr(fp.Definition, "BuiltInParameter", BuiltInParameter.INVALID)
+                    if bip is not None and bip != BuiltInParameter.INVALID:
+                        inst_p = tb.get_Parameter(bip)
+                        if inst_p is None and tb.Symbol is not None:
+                            inst_p = tb.Symbol.get_Parameter(bip)
+                except Exception:
+                    inst_p = None
+
+                if inst_p is None:
+                    pname = fp.Definition.Name
+                    if not pname:
+                        continue
+                    inst_p = tb.LookupParameter(pname)
+                    if inst_p is None and tb.Symbol is not None:
+                        inst_p = tb.Symbol.LookupParameter(pname)
+
+                if inst_p is None or not inst_p.HasValue:
+                    continue
+
+                if fp.StorageType == StorageType.Double and inst_p.StorageType == StorageType.Double:
+                    fam_mgr.Set(fp, inst_p.AsDouble())
+                elif fp.StorageType == StorageType.Integer and inst_p.StorageType == StorageType.Integer:
+                    fam_mgr.Set(fp, inst_p.AsInteger())
+            except Exception:
+                pass
+
+        fam_doc.Regenerate()
+        tx.Commit()
+    except Exception:
+        if tx.HasStarted() and not tx.HasEnded():
+            try:
+                tx.RollBack()
+            except Exception:
+                pass
+
+
+def _anchor_family_segments_to_sheet_bbox(raw_segs, sheet_bb):
+    """
+    Nếu hình học đọc từ fam_doc có biên ngoài lệch với BoundingBox thực tế trên Sheet
+    (do ràng buộc/tham số đặc biệt khi kéo giãn chiều rộng khung Sheet),
+    tự động neo nửa phải về sheet_bb.Max.X và nửa trái về sheet_bb.Min.X.
+    """
+    if not raw_segs or sheet_bb is None:
+        return raw_segs
+
+    xs = []
+    ys = []
+    for p0, p1 in raw_segs:
+        xs.append(p0.X)
+        xs.append(p1.X)
+        ys.append(p0.Y)
+        ys.append(p1.Y)
+
+    fam_min_x = min(xs)
+    fam_max_x = max(xs)
+    fam_min_y = min(ys)
+    fam_max_y = max(ys)
+
+    dx_left = sheet_bb.Min.X - fam_min_x
+    dx_right = sheet_bb.Max.X - fam_max_x
+    dy_bot = sheet_bb.Min.Y - fam_min_y
+    dy_top = sheet_bb.Max.Y - fam_max_y
+
+    tol = mm_to_ft(0.5)
+    if abs(dx_left) <= tol and abs(dx_right) <= tol and abs(dy_bot) <= tol and abs(dy_top) <= tol:
+        return raw_segs
+
+    mid_x = 0.5 * (fam_min_x + fam_max_x)
+    mid_y = 0.5 * (fam_min_y + fam_max_y)
+
+    def shift_pt(pt):
+        nx = pt.X + (dx_right if pt.X > mid_x else dx_left)
+        ny = pt.Y + (dy_top if pt.Y > mid_y else dy_bot)
+        return XYZ(nx, ny, pt.Z)
+
+    anchored = []
+    for p0, p1 in raw_segs:
+        anchored.append((shift_pt(p0), shift_pt(p1)))
+    return anchored
+
+
+def _collect_segments_from_titleblock_family(doc, tb, sheet_bb, out_segs):
     if tb is None or not hasattr(tb, "Symbol") or tb.Symbol is None:
         return
     fam = tb.Symbol.Family
@@ -251,10 +406,13 @@ def _collect_segments_from_titleblock_family(doc, tb, out_segs):
         tf = None
 
     fam_doc = None
+    raw_segs = []
     try:
         fam_doc = doc.EditFamily(fam)
         if fam_doc is None:
             return
+
+        _sync_family_doc_to_titleblock_instance(fam_doc, tb)
 
         for ce in (
             FilteredElementCollector(fam_doc)
@@ -276,7 +434,7 @@ def _collect_segments_from_titleblock_family(doc, tb, out_segs):
                     continue
                 p0 = _transform_pt(c.GetEndPoint(0), tf)
                 p1 = _transform_pt(c.GetEndPoint(1), tf)
-                out_segs.append((p0, p1))
+                raw_segs.append((p0, p1))
             except Exception:
                 pass
 
@@ -292,7 +450,7 @@ def _collect_segments_from_titleblock_family(doc, tb, out_segs):
                 opt = Options()
                 opt.IncludeNonVisibleObjects = False
                 opt.DetailLevel = ViewDetailLevel.Fine
-                _collect_segments_from_geom(sub_inst.get_Geometry(opt), tf, out_segs)
+                _collect_segments_from_geom(sub_inst.get_Geometry(opt), tf, raw_segs)
             except Exception:
                 pass
     except Exception:
@@ -304,9 +462,15 @@ def _collect_segments_from_titleblock_family(doc, tb, out_segs):
             except Exception:
                 pass
 
+    if raw_segs:
+        out_segs.extend(_anchor_family_segments_to_sheet_bbox(raw_segs, sheet_bb))
+
 
 def get_sheet_inner_frame(doc, sheet):
-    """Đọc hình học TitleBlock trên Sheet để xác định mép khung trong và vạch chia cột khung tên phải (draw_right)."""
+    """
+    Đọc hình học TitleBlock thực tế trên Sheet (tự động thích ứng khi khung Sheet thay đổi chiều rộng)
+    để xác định chính xác khung trong và mép phải vùng vẽ (draw_right).
+    """
     tbs = list(
         FilteredElementCollector(doc, sheet.Id)
         .OfCategory(BuiltInCategory.OST_TitleBlocks)
@@ -349,7 +513,7 @@ def get_sheet_inner_frame(doc, sheet):
     inner_top = outer_max_y - fb_m
     draw_right = inner_right
 
-    segs = []
+    tb_segs = []
     tb_elems = list(tbs)
     for tb in tbs:
         try:
@@ -360,17 +524,6 @@ def get_sheet_inner_frame(doc, sheet):
         except Exception:
             pass
 
-    try:
-        for ga in (
-            FilteredElementCollector(doc, sheet.Id)
-            .OfCategory(BuiltInCategory.OST_GenericAnnotation)
-            .WhereElementIsNotElementType()
-            .ToElements()
-        ):
-            tb_elems.append(ga)
-    except Exception:
-        pass
-
     for el in tb_elems:
         for use_view in (True, False):
             try:
@@ -380,21 +533,52 @@ def get_sheet_inner_frame(doc, sheet):
                     opt.View = sheet
                 else:
                     opt.DetailLevel = ViewDetailLevel.Fine
-                _collect_segments_from_geom(el.get_Geometry(opt), None, segs)
+                _collect_segments_from_geom(el.get_Geometry(opt), None, tb_segs)
             except Exception:
                 pass
 
-    if not segs:
+    if not _has_sufficient_frame_lines(tb_segs, sheet_w, sheet_h):
         for tb in tbs:
-            _collect_segments_from_titleblock_family(doc, tb, segs)
+            tb_bb = best_bb
+            try:
+                cand_bb = tb.get_BoundingBox(sheet)
+                if cand_bb is not None:
+                    tb_bb = cand_bb
+            except Exception:
+                pass
+            _collect_segments_from_titleblock_family(doc, tb, tb_bb, tb_segs)
 
-    try:
-        for ce in FilteredElementCollector(doc, sheet.Id).OfClass(CurveElement).ToElements():
-            c = ce.GeometryCurve
-            if isinstance(c, Line):
-                segs.append((c.GetEndPoint(0), c.GetEndPoint(1)))
-    except Exception:
-        pass
+    segs = list(tb_segs)
+
+    if not _has_sufficient_frame_lines(segs, sheet_w, sheet_h):
+        try:
+            for ga in (
+                FilteredElementCollector(doc, sheet.Id)
+                .OfCategory(BuiltInCategory.OST_GenericAnnotation)
+                .WhereElementIsNotElementType()
+                .ToElements()
+            ):
+                for use_view in (True, False):
+                    try:
+                        opt = Options()
+                        opt.IncludeNonVisibleObjects = False
+                        if use_view:
+                            opt.View = sheet
+                        else:
+                            opt.DetailLevel = ViewDetailLevel.Fine
+                        _collect_segments_from_geom(ga.get_Geometry(opt), None, segs)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+        try:
+            for ce in FilteredElementCollector(doc, sheet.Id).OfClass(CurveElement).ToElements():
+                c = ce.GeometryCurve
+                if isinstance(c, Line):
+                    segs.append((c.GetEndPoint(0), c.GetEndPoint(1)))
+        except Exception:
+            pass
 
     pad_bb = mm_to_ft(5.0)
     filtered_segs = []
@@ -410,6 +594,8 @@ def get_sheet_inner_frame(doc, sheet):
 
     if not segs:
         return {
+            "outer_left": outer_min_x,
+            "outer_right": outer_max_x,
             "inner_left": inner_left,
             "inner_right": inner_right,
             "draw_right": draw_right,
@@ -436,8 +622,8 @@ def get_sheet_inner_frame(doc, sheet):
 
     min_vert_span = sheet_h * 0.45
     min_horiz_span = sheet_w * 0.45
-    frame_vert_span = sheet_h * 0.78
-    frame_horiz_span = sheet_w * 0.78
+    frame_vert_span = sheet_h * 0.72
+    frame_horiz_span = sheet_w * 0.72
 
     vert_xs = [x for x, span in vert_clusters if span >= min_vert_span]
     frame_vert_xs = [x for x, span in vert_clusters if span >= frame_vert_span] or vert_xs
@@ -445,40 +631,53 @@ def get_sheet_inner_frame(doc, sheet):
         y for y, span in horiz_clusters if span >= min_horiz_span
     ]
 
-    edge_min = mm_to_ft(2.0)
+    edge_min = mm_to_ft(1.5)
     edge_max = mm_to_ft(25.0)
-    divider_max = max(mm_to_ft(85.0), sheet_w * 0.25)
+    divider_max = min(mm_to_ft(115.0), sheet_w * 0.30)
 
     left_cands = [x for x in frame_vert_xs if outer_min_x + edge_min <= x <= outer_min_x + edge_max]
     if left_cands:
         inner_left = min(left_cands)
+    elif any(abs(x - outer_min_x) <= edge_min for x in frame_vert_xs):
+        inner_left = outer_min_x
 
     right_cands = [x for x in frame_vert_xs if outer_max_x - edge_max <= x <= outer_max_x - edge_min]
     if right_cands:
         inner_right = max(right_cands)
+    elif any(abs(x - outer_max_x) <= edge_min for x in frame_vert_xs):
+        inner_right = outer_max_x
 
+    bot_cands = [y for y in frame_horiz_ys if outer_min_y + edge_min <= y <= outer_min_y + edge_max]
+    if bot_cands:
+        inner_bottom = min(bot_cands)
+    elif any(abs(y - outer_min_y) <= edge_min for y in frame_horiz_ys):
+        inner_bottom = outer_min_y
+
+    top_cands = [y for y in frame_horiz_ys if outer_max_y - edge_max <= y <= outer_max_y - edge_min]
+    if top_cands:
+        inner_top = max(top_cands)
+    elif any(abs(y - outer_max_y) <= edge_min for y in frame_horiz_ys):
+        inner_top = outer_max_y
+
+    inner_h = max(inner_top - inner_bottom, sheet_h * 0.70)
+    divider_span_min = max(sheet_h * 0.55, inner_h * 0.65)
+    divider_vert_xs = [x for x, span in vert_clusters if span >= divider_span_min]
     divider_cands = [
-        x for x in vert_xs
-        if outer_max_x - divider_max <= x <= inner_right - mm_to_ft(12.0)
+        x for x in divider_vert_xs
+        if inner_right - divider_max <= x <= inner_right - mm_to_ft(12.0)
     ]
     if divider_cands:
         cand_div = min(divider_cands)
-        if (cand_div - inner_left) >= sheet_w * 0.55:
+        if (cand_div - inner_left) >= sheet_w * 0.45:
             draw_right = cand_div
         else:
             draw_right = inner_right
     else:
         draw_right = inner_right
 
-    bot_cands = [y for y in frame_horiz_ys if outer_min_y + edge_min <= y <= outer_min_y + edge_max]
-    if bot_cands:
-        inner_bottom = min(bot_cands)
-
-    top_cands = [y for y in frame_horiz_ys if outer_max_y - edge_max <= y <= outer_max_y - edge_min]
-    if top_cands:
-        inner_top = max(top_cands)
-
     return {
+        "outer_left": outer_min_x,
+        "outer_right": outer_max_x,
         "inner_left": inner_left,
         "inner_right": inner_right,
         "draw_right": draw_right,
@@ -487,24 +686,185 @@ def get_sheet_inner_frame(doc, sheet):
     }
 
 
-def get_viewport_transforms(vp, view):
-    """Lấy cặp phép chiếu (m2p, p2s) từ không gian Model của View lên không gian Sheet."""
-    if not (
-        hasattr(vp, "GetProjectionToSheetTransform")
-        and hasattr(view, "GetModelToProjectionTransforms")
-    ):
-        return None, None
+def _make_outline_projector(vp, view, box_bounds=None):
+    """
+    Phép chiếu Model (Host XYZ) -> Sheet (XYZ) hoàn toàn độc lập với GetProjectionToSheetTransform()
+    và GetModelToProjectionTransforms(), dùng view.Outline + tâm Viewport BoxOutline trên Sheet.
+    Hoạt động ổn định trên mọi Viewport kể cả khi Revit API p2s/m2p trả rỗng hoặc lỗi.
+    """
     try:
-        p2s = vp.GetProjectionToSheetTransform()
-        m2p_list = list(view.GetModelToProjectionTransforms())
-        if p2s is None or not m2p_list:
-            return None, None
-        m2p = m2p_list[0].GetModelToProjectionTransform()
-        if m2p is None:
-            return None, None
-        return m2p, p2s
+        ol = view.Outline
+        if ol is None:
+            return None, "no_outline"
+        ol_min_u = float(ol.Min.U)
+        ol_max_u = float(ol.Max.U)
+        ol_min_v = float(ol.Min.V)
+        ol_max_v = float(ol.Max.V)
+        ol_cu = 0.5 * (ol_min_u + ol_max_u)
+        ol_cv = 0.5 * (ol_min_v + ol_max_v)
+        scale = float(view.Scale)
+        if scale <= 0.0:
+            return None, "invalid_scale"
+    except Exception as ex:
+        return None, "outline_err:" + str(ex)
+
+    cx = None
+    cy = None
+    if box_bounds is not None:
+        cx = 0.5 * (box_bounds[0] + box_bounds[1])
+        cy = 0.5 * (box_bounds[2] + box_bounds[3])
+    else:
+        try:
+            bc = vp.GetBoxCenter()
+            if bc is not None:
+                cx = float(bc.X)
+                cy = float(bc.Y)
+        except Exception:
+            pass
+    if cx is None or cy is None:
+        return None, "no_box_center"
+
+    modes = []
+    cb = None
+    try:
+        cb = view.CropBox
     except Exception:
-        return None, None
+        cb = None
+
+    if cb is not None and cb.Transform is not None:
+        try:
+            cb_inv = cb.Transform.Inverse
+
+            def _uv_cb(pt, _inv=cb_inv, _sc=scale):
+                pl = _inv.OfPoint(pt)
+                return pl.X / _sc, pl.Y / _sc
+
+            modes.append(("cb_local", _uv_cb))
+        except Exception:
+            pass
+
+    try:
+        v_right = view.RightDirection.Normalize()
+        v_up = view.UpDirection.Normalize()
+        v_orig = view.Origin
+
+        def _uv_orig(pt, _r=v_right, _u=v_up, _o=v_orig, _sc=scale):
+            d = pt - _o
+            return d.DotProduct(_r) / _sc, d.DotProduct(_u) / _sc
+
+        modes.append(("view_origin", _uv_orig))
+
+        def _uv_zero(pt, _r=v_right, _u=v_up, _sc=scale):
+            return pt.DotProduct(_r) / _sc, pt.DotProduct(_u) / _sc
+
+        modes.append(("world_zero", _uv_zero))
+    except Exception:
+        pass
+
+    if not modes:
+        return None, "no_uv_modes"
+
+    chosen_mode_name, chosen_uv = modes[0]
+    probe_pts = []
+    try:
+        sm = view.GetCropRegionShapeManager()
+        if sm is not None and sm.Valid:
+            for loop in sm.GetCropShape():
+                probe_pts.extend(sample_curve_loop_points(loop))
+    except Exception:
+        pass
+    if not probe_pts and cb is not None:
+        probe_pts = sample_crop_box_corners(cb)
+
+    if probe_pts:
+        best_score = None
+        for mname, uv_fn in modes:
+            try:
+                uvs = [uv_fn(p) for p in probe_pts]
+                min_u = min(t[0] for t in uvs)
+                max_u = max(t[0] for t in uvs)
+                min_v = min(t[1] for t in uvs)
+                max_v = max(t[1] for t in uvs)
+                over = (
+                    max(0.0, ol_min_u - min_u)
+                    + max(0.0, max_u - ol_max_u)
+                    + max(0.0, ol_min_v - min_v)
+                    + max(0.0, max_v - ol_max_v)
+                )
+                center_err = abs(0.5 * (min_u + max_u) - ol_cu) + abs(0.5 * (min_v + max_v) - ol_cv)
+                score = over * 100.0 + center_err
+                if best_score is None or score < best_score:
+                    best_score = score
+                    chosen_mode_name = mname
+                    chosen_uv = uv_fn
+            except Exception:
+                pass
+
+    def _project(pt, _uv=chosen_uv, _cx=cx, _cy=cy, _cu=ol_cu, _cv=ol_cv):
+        u, v = _uv(pt)
+        return XYZ(_cx + (u - _cu), _cy + (v - _cv), 0.0)
+
+    return _project, "outline_" + chosen_mode_name
+
+
+def get_model_to_sheet_projector(vp, view, box_bounds=None):
+    """
+    Trả về (proj_fn, proj_mode) ánh xạ tọa độ Model (Host XYZ) -> Sheet (XYZ):
+      - Tầng 1: Revit API GetProjectionToSheetTransform() + GetModelToProjectionTransforms()
+        (có kiểm chứng nhanh bằng CropBox nằm trong box_bounds).
+      - Tầng 2 (Fallback toán học chuẩn xác): view.Outline + Viewport BoxCenter + CropBox/ViewDirection.
+    """
+    if view is None or vp is None:
+        return None, "null_view_or_vp"
+
+    if hasattr(vp, "GetProjectionToSheetTransform") and hasattr(view, "GetModelToProjectionTransforms"):
+        try:
+            p2s = vp.GetProjectionToSheetTransform()
+            m2p_list = list(view.GetModelToProjectionTransforms())
+            if p2s is not None and m2p_list:
+                valid_m2p = None
+                for twb in m2p_list:
+                    try:
+                        cand_m2p = twb.GetModelToProjectionTransform()
+                        if cand_m2p is not None:
+                            valid_m2p = cand_m2p
+                            break
+                    except Exception:
+                        pass
+
+                if valid_m2p is not None:
+                    def _proj_api(pt, _p2s=p2s, _m2p=valid_m2p):
+                        return _p2s.OfPoint(_m2p.OfPoint(pt))
+
+                    api_ok = True
+                    if box_bounds is not None:
+                        try:
+                            cb = view.CropBox
+                            if cb is not None:
+                                cb_pts = sample_crop_box_corners(cb)
+                                if cb_pts:
+                                    sps = [_proj_api(p) for p in cb_pts]
+                                    b_min_x, b_max_x, b_min_y, b_max_y = box_bounds
+                                    pad = mm_to_ft(25.0)
+                                    if (
+                                        max(p.X for p in sps) < b_min_x - pad
+                                        or min(p.X for p in sps) > b_max_x + pad
+                                        or max(p.Y for p in sps) < b_min_y - pad
+                                        or min(p.Y for p in sps) > b_max_y + pad
+                                    ):
+                                        api_ok = False
+                        except Exception:
+                            pass
+
+                    if api_ok:
+                        return _proj_api, "api_p2s_m2p"
+        except Exception:
+            pass
+
+    proj_ol, mode_ol = _make_outline_projector(vp, view, box_bounds)
+    if proj_ol is not None:
+        return proj_ol, mode_ol
+    return None, str(mode_ol)
 
 
 def sample_curve_loop_points(curve_loop):
@@ -535,32 +895,48 @@ def sample_crop_box_corners(cb):
     return pts
 
 
-def get_viewport_crop_x_bounds_on_sheet(vp, view, m2p, p2s):
-    """Lấy biên X (crop_min_x, crop_max_x) của Crop View trên Sheet; fallback về BoxOutline nếu không có Crop."""
-    sheet_xs = []
+def get_viewport_crop_x_bounds_on_sheet(vp, view, proj_fn, box_bounds=None):
+    """
+    Lấy biên X (crop_min_x, crop_max_x, has_crop) của Crop View trên Sheet.
+    Ưu tiên Crop Shape -> CropBox -> BoxOutline.
+    """
+    box_min_x = box_bounds[0] if box_bounds is not None else None
+    box_max_x = box_bounds[1] if box_bounds is not None else None
+    if box_min_x is None or box_max_x is None:
+        try:
+            ol = vp.GetBoxOutline()
+            if is_valid_outline(ol):
+                box_min_x = ol.MinimumPoint.X
+                box_max_x = ol.MaximumPoint.X
+        except Exception:
+            pass
+
+    crop_active = False
     try:
-        if bool(view.CropBoxActive):
-            model_pts = []
+        crop_active = bool(view.CropBoxActive)
+    except Exception:
+        crop_active = False
+
+    sheet_xs = []
+    if crop_active:
+        model_pts = []
+        try:
+            shape_mgr = view.GetCropRegionShapeManager()
+            if shape_mgr is not None and shape_mgr.Valid:
+                for loop in shape_mgr.GetCropShape():
+                    model_pts.extend(sample_curve_loop_points(loop))
+        except Exception:
+            pass
+        if not model_pts:
             try:
-                shape_mgr = view.GetCropRegionShapeManager()
-                if shape_mgr is not None and shape_mgr.Valid:
-                    for loop in shape_mgr.GetCropShape():
-                        model_pts.extend(sample_curve_loop_points(loop))
+                model_pts.extend(sample_crop_box_corners(view.CropBox))
             except Exception:
                 pass
-            if not model_pts:
-                try:
-                    model_pts.extend(sample_crop_box_corners(view.CropBox))
-                except Exception:
-                    pass
-            for mp in model_pts:
-                try:
-                    sp = p2s.OfPoint(m2p.OfPoint(mp))
-                    sheet_xs.append(sp.X)
-                except Exception:
-                    pass
-    except Exception:
-        pass
+        for mp in model_pts:
+            try:
+                sheet_xs.append(proj_fn(mp).X)
+            except Exception:
+                pass
 
     if len(sheet_xs) >= 2:
         cmin = min(sheet_xs)
@@ -569,22 +945,41 @@ def get_viewport_crop_x_bounds_on_sheet(vp, view, m2p, p2s):
             return cmin, cmax, True
 
     try:
-        ol = vp.GetBoxOutline()
-        if is_valid_outline(ol):
-            return ol.MinimumPoint.X, ol.MaximumPoint.X, False
+        cb_pts = sample_crop_box_corners(view.CropBox)
+        cb_xs = [proj_fn(mp).X for mp in cb_pts]
+        if len(cb_xs) >= 2:
+            cmin = min(cb_xs)
+            cmax = max(cb_xs)
+            if (cmax - cmin) > 1e-5:
+                if box_min_x is None or box_max_x is None:
+                    return cmin, cmax, True
+                box_w = max(box_max_x - box_min_x, mm_to_ft(10.0))
+                if (cmax - cmin) <= box_w * 2.5 and cmin >= box_min_x - box_w and cmax <= box_max_x + box_w:
+                    return cmin, cmax, True
     except Exception:
         pass
+
+    if box_min_x is not None and box_max_x is not None:
+        return box_min_x, box_max_x, False
     return None, None, False
 
 
 def get_first_line_in_view(level, extent_type, view):
     try:
         curves = level.GetCurvesInView(extent_type, view)
-        if curves and len(curves) >= 1 and isinstance(curves[0], Line):
-            return curves[0]
+        if not curves:
+            return None
+        best_line = None
+        best_len = -1.0
+        for c in curves:
+            if isinstance(c, Line):
+                ln = c.Length
+                if ln > best_len:
+                    best_len = ln
+                    best_line = c
+        return best_line
     except Exception:
-        pass
-    return None
+        return None
 
 
 def get_visible_level_endpoints(level, view):
@@ -693,8 +1088,7 @@ class LevelSegmentItem(object):
         vp,
         view,
         level,
-        m2p,
-        p2s,
+        proj_fn,
         y_sheet,
         x_left,
         x_right,
@@ -711,8 +1105,7 @@ class LevelSegmentItem(object):
         self.view = view
         self.level = level
         self.level_id_int = eid_int(level.Id)
-        self.m2p = m2p
-        self.p2s = p2s
+        self.proj_fn = proj_fn
         self.y_sheet = y_sheet
         self.x_left = x_left
         self.x_right = x_right
@@ -726,36 +1119,110 @@ class LevelSegmentItem(object):
         self.has_crop = has_crop
 
 
+def _collect_levels_for_view(doc, view, vp, proj_fn):
+    """Lấy danh sách Host Level hiển thị trong view (có fallback quét toàn bộ Level của doc nếu view collector bị sót)."""
+    levels = []
+    try:
+        levels = list(
+            FilteredElementCollector(doc, view.Id)
+            .OfClass(Level)
+            .WhereElementIsNotElementType()
+            .ToElements()
+        )
+    except Exception:
+        levels = []
+
+    if levels:
+        return levels
+
+    box_min_y = None
+    box_max_y = None
+    try:
+        ol = vp.GetBoxOutline()
+        if is_valid_outline(ol):
+            box_min_y = ol.MinimumPoint.Y
+            box_max_y = ol.MaximumPoint.Y
+    except Exception:
+        pass
+
+    pad_y = mm_to_ft(5.0)
+    fallback_levels = []
+    try:
+        all_lvls = (
+            FilteredElementCollector(doc)
+            .OfClass(Level)
+            .WhereElementIsNotElementType()
+            .ToElements()
+        )
+    except Exception:
+        return []
+
+    for lvl in all_lvls:
+        try:
+            if lvl.IsHidden(view) or not lvl.CanBeVisibleInView(view):
+                continue
+            p0, p1 = get_visible_level_endpoints(lvl, view)
+            if p0 is None or p1 is None:
+                continue
+            if box_min_y is not None and box_max_y is not None:
+                s0 = proj_fn(p0)
+                s1 = proj_fn(p1)
+                ly = 0.5 * (s0.Y + s1.Y)
+                if ly < box_min_y - pad_y or ly > box_max_y + pad_y:
+                    continue
+            fallback_levels.append(lvl)
+        except Exception:
+            pass
+    return fallback_levels
+
+
 def collect_level_segments(doc, viewports):
-    """Thu thập toàn bộ đoạn Level ngang đang hiển thị trong các Viewport trên Sheet."""
+    """Thu thập toàn bộ đoạn Level ngang đang hiển thị trong các Viewport trên Sheet kèm chẩn đoán nếu view bị bỏ qua."""
     segments = []
+    warnings = []
     horiz_tol = mm_to_ft(LEVEL_HORIZ_Y_TOL_MM)
     transform_supported = True
 
     for vp in viewports:
         view = doc.GetElement(vp.ViewId)
+        vname = view.Name if view is not None else u"Viewport #{0}".format(eid_int(vp.Id))
         if not is_supported_level_view(view):
+            warnings.append(u"- {0}: không phải view mặt đứng/mặt cắt.".format(vname))
             continue
         if is_level_category_hidden(doc, view):
+            warnings.append(u"- {0}: category Levels đang bị ẩn trong view.".format(vname))
             continue
 
-        m2p, p2s = get_viewport_transforms(vp, view)
-        if m2p is None or p2s is None:
-            transform_supported = False
-            continue
-
-        crop_min_x, crop_max_x, has_crop = get_viewport_crop_x_bounds_on_sheet(vp, view, m2p, p2s)
-
+        box_bounds = None
         try:
-            levels = (
-                FilteredElementCollector(doc, view.Id)
-                .OfClass(Level)
-                .WhereElementIsNotElementType()
-                .ToElements()
-            )
+            ol = vp.GetBoxOutline()
+            if is_valid_outline(ol):
+                box_bounds = (
+                    ol.MinimumPoint.X,
+                    ol.MaximumPoint.X,
+                    ol.MinimumPoint.Y,
+                    ol.MaximumPoint.Y,
+                )
         except Exception:
+            box_bounds = None
+
+        proj_fn, proj_mode = get_model_to_sheet_projector(vp, view, box_bounds)
+        if proj_fn is None:
+            transform_supported = False
+            warnings.append(
+                u"- {0}: không lấy được phép chiếu Viewport -> Sheet ({1}).".format(vname, proj_mode)
+            )
             continue
 
+        crop_min_x, crop_max_x, has_crop = get_viewport_crop_x_bounds_on_sheet(
+            vp, view, proj_fn, box_bounds
+        )
+        levels = _collect_levels_for_view(doc, view, vp, proj_fn)
+        if not levels:
+            warnings.append(u"- {0}: không tìm thấy Level thuộc file Host trong view (có thể là Level của file Link).".format(vname))
+            continue
+
+        found_in_vp = 0
         for lvl in levels:
             try:
                 if lvl.IsHidden(view):
@@ -770,8 +1237,8 @@ def collect_level_segments(doc, viewports):
                 continue
 
             try:
-                s0 = p2s.OfPoint(m2p.OfPoint(p0_vis))
-                s1 = p2s.OfPoint(m2p.OfPoint(p1_vis))
+                s0 = proj_fn(p0_vis)
+                s1 = proj_fn(p1_vis)
             except Exception:
                 continue
 
@@ -800,8 +1267,7 @@ def collect_level_segments(doc, viewports):
                     vp,
                     view,
                     lvl,
-                    m2p,
-                    p2s,
+                    proj_fn,
                     y_sheet,
                     x_left,
                     x_right,
@@ -814,39 +1280,59 @@ def collect_level_segments(doc, viewports):
                     has_crop,
                 )
             )
+            found_in_vp += 1
 
-    return segments, transform_supported
+        if found_in_vp == 0:
+            warnings.append(u"- {0}: có Level Host nhưng không đọc được đường Level nằm ngang hợp lệ.".format(vname))
+
+    return segments, transform_supported, warnings
 
 
 def group_segments_into_horizontal_chains(segments):
     """
-    Gom các đoạn Level cùng cao độ Y trên Sheet thành từng chuỗi ngang độc lập,
-    sắp xếp từ trên xuống dưới và trong mỗi chuỗi từ trái sang phải.
+    Gom các đoạn Level cùng hàng ngang trên Sheet thành từng chuỗi độc lập.
+    Ưu tiên ghép đúng cùng Level.Id trước (tránh nhầm 1FL với GL sát nhau),
+    sau đó mới ghép khác Level.Id nếu gần như trùng cao độ Y trên Sheet.
     """
-    y_tol = mm_to_ft(LEVEL_ROW_Y_TOL_MM)
-    ordered = sorted(segments, key=lambda s: (-s.y_sheet, s.crop_center_x, s.x_left))
+    y_tol_same_id = mm_to_ft(LEVEL_ROW_Y_TOL_MM)
+    y_tol_diff_id = mm_to_ft(LEVEL_CROSS_ID_Y_TOL_MM)
+    ordered = sorted(segments, key=lambda s: (-s.y_sheet, s.crop_center_x, s.crop_min_x, s.x_left))
     chains = []
 
     for seg in ordered:
         best_chain = None
-        best_dy = None
+        best_score = None
+
         for ch in chains:
             if seg.vp_id_int in ch["vp_ids"]:
                 continue
             dy = abs(seg.y_sheet - ch["avg_y"])
-            if dy <= y_tol and (best_dy is None or dy < best_dy):
-                best_dy = dy
-                best_chain = ch
+            same_level = seg.level_id_int in ch["level_ids"]
+
+            if same_level:
+                if dy <= y_tol_same_id:
+                    score = (0, dy)
+                    if best_score is None or score < best_score:
+                        best_score = score
+                        best_chain = ch
+            else:
+                if dy <= y_tol_diff_id:
+                    score = (1, dy)
+                    if best_score is None or score < best_score:
+                        best_score = score
+                        best_chain = ch
 
         if best_chain is not None:
             best_chain["items"].append(seg)
             best_chain["vp_ids"].add(seg.vp_id_int)
+            best_chain["level_ids"].add(seg.level_id_int)
             n = float(len(best_chain["items"]))
             best_chain["avg_y"] = sum(it.y_sheet for it in best_chain["items"]) / n
         else:
             chains.append({
                 "avg_y": seg.y_sheet,
                 "vp_ids": set([seg.vp_id_int]),
+                "level_ids": set([seg.level_id_int]),
                 "items": [seg],
             })
 
@@ -858,64 +1344,88 @@ def group_segments_into_horizontal_chains(segments):
     return result
 
 
-def compute_join_x(seg_left, seg_right, left_bound_x, min_seg_ft):
-    """Tính tọa độ X nối liền khít giữa hai đoạn Level liền kề trên Sheet."""
-    raw_mid = 0.5 * (seg_left.x_right + seg_right.x_left)
-
+def compute_preferred_join_x(seg_left, seg_right):
+    """
+    Tính tọa độ X điểm nối giữa 2 Viewport liền kề trên Sheet.
+    Ổn định tuyệt đối cả khi 2 đường Level đang hở, chạm nhau, hoặc đè chồng sâu lên nhau.
+    """
     if seg_left.has_crop and seg_right.has_crop and seg_left.crop_max_x < seg_right.crop_min_x:
-        safe_min = max(left_bound_x + min_seg_ft, seg_left.crop_max_x)
-        safe_max = min(seg_right.crop_min_x, seg_right.x_right - min_seg_ft)
-        if safe_min <= safe_max:
-            return max(safe_min, min(raw_mid, safe_max))
-        crop_mid = 0.5 * (seg_left.crop_max_x + seg_right.crop_min_x)
-        if crop_mid > left_bound_x + min_seg_ft:
-            return crop_mid
+        return 0.5 * (seg_left.crop_max_x + seg_right.crop_min_x)
 
-    safe_min = left_bound_x + min_seg_ft
-    safe_max = seg_right.x_right - min_seg_ft
-    if safe_min <= safe_max:
-        return max(safe_min, min(raw_mid, safe_max))
-    return max(safe_min, raw_mid)
+    if seg_left.crop_center_x < seg_right.crop_center_x:
+        return 0.5 * (seg_left.crop_center_x + seg_right.crop_center_x)
+
+    return 0.5 * (seg_left.x_right + seg_right.x_left)
 
 
-def resolve_right_frame_target_x(last_seg, left_bound_x, frame, min_seg_ft):
-    """Xác định tọa độ X đích cho đầu phải của Viewport phải cùng (chạm khung vẽ phải của Sheet)."""
+def resolve_right_frame_target_x(last_seg, chain_left_x, frame, min_total_span_ft):
+    """
+    Xác định tọa độ X đích cho đầu phải của Viewport phải cùng (chạm đúng mép khung vẽ phải của Sheet),
+    tự động thích ứng khi khung Sheet thay đổi chiều rộng (mở rộng hoặc thu hẹp).
+    """
     if frame is None:
         return last_seg.x_right
 
     draw_right = frame["draw_right"]
     inner_right = frame["inner_right"]
+    outer_right = frame["outer_right"]
     tol = mm_to_ft(2.0)
 
-    if last_seg.crop_max_x <= draw_right + tol and draw_right > left_bound_x + min_seg_ft:
+    ref_left = min(last_seg.crop_min_x, last_seg.x_left)
+
+    if ref_left < draw_right - tol and draw_right > chain_left_x + min_total_span_ft:
         return draw_right
-    if last_seg.crop_max_x <= inner_right + tol and inner_right > left_bound_x + min_seg_ft:
+
+    if ref_left < inner_right - tol and inner_right > chain_left_x + min_total_span_ft:
         return inner_right
+
+    if ref_left < outer_right - tol and outer_right > chain_left_x + min_total_span_ft:
+        return outer_right
+
     return last_seg.x_right
 
 
 def build_chain_targets(chain, frame):
-    """Tính tọa độ (target_left_x, target_right_x) và trạng thái bubble cho từng phần tử trong 1 chuỗi ngang."""
+    """
+    Tính tọa độ (target_left_x, target_right_x) và trạng thái bubble cho từng phần tử trong 1 chuỗi ngang.
+    Đảm bảo toàn chuỗi đơn điệu tăng chặt (không hở, không chồng nét) kể cả khi các Level ban đầu đè lên nhau.
+    """
     n = len(chain)
-    min_seg_ft = mm_to_ft(MIN_SEG_SHEET_MM)
+    base_min_seg = mm_to_ft(MIN_SEG_SHEET_MM)
     targets = []
+
+    first_left_x = chain[0].x_left
+    final_right_x = resolve_right_frame_target_x(
+        chain[n - 1], first_left_x, frame, base_min_seg * float(n)
+    )
+
+    if final_right_x <= first_left_x + base_min_seg * float(n):
+        max_existing_right = max(max(s.x_right, s.crop_max_x) for s in chain)
+        if max_existing_right > first_left_x + base_min_seg * float(n):
+            final_right_x = max_existing_right
+        else:
+            final_right_x = first_left_x + base_min_seg * float(n + 1)
+
+    total_span = final_right_x - first_left_x
+    min_seg_ft = min(base_min_seg, total_span / float(n + 1))
 
     target_lefts = [0.0] * n
     target_rights = [0.0] * n
 
-    # Đầu trái của Viewport trái cùng giữ nguyên vị trí
-    target_lefts[0] = chain[0].x_left
+    target_lefts[0] = first_left_x
 
-    # Nối liền giữa các Viewport liền kề
     for i in range(n - 1):
-        x_join = compute_join_x(chain[i], chain[i + 1], target_lefts[i], min_seg_ft)
+        pref_x = compute_preferred_join_x(chain[i], chain[i + 1])
+        lo = target_lefts[i] + min_seg_ft
+        hi = final_right_x - float(n - 1 - i) * min_seg_ft
+        if lo <= hi:
+            x_join = max(lo, min(pref_x, hi))
+        else:
+            x_join = lo
         target_rights[i] = x_join
         target_lefts[i + 1] = x_join
 
-    # Đầu phải của Viewport phải cùng kéo chạm khung vẽ phải của Sheet
-    target_rights[n - 1] = resolve_right_frame_target_x(
-        chain[n - 1], target_lefts[n - 1], frame, min_seg_ft
-    )
+    target_rights[n - 1] = final_right_x
 
     any_bubble = any(seg.bubble_left or seg.bubble_right for seg in chain)
 
@@ -938,13 +1448,134 @@ def build_chain_targets(chain, frame):
     return targets
 
 
-def apply_level_target(item_plan, short_tol):
-    """Chuyển Level sang 2D, kéo 2 đầu mút chính xác theo tọa độ Sheet và cập nhật trạng thái Bubble."""
+def _compute_2d_level_line(lvl, view, proj_fn, target_left_x, target_right_x, short_tol):
+    ref_crv = get_first_line_in_view(lvl, DatumExtentType.ViewSpecific, view)
+    if ref_crv is None:
+        ref_crv = get_first_line_in_view(lvl, DatumExtentType.Model, view)
+    if ref_crv is None:
+        return None, u"không đọc được đường curve Level trong view"
+
+    ref_p0 = ref_crv.GetEndPoint(0)
+    ref_p1 = ref_crv.GetEndPoint(1)
+    ref_vec = ref_p1 - ref_p0
+    if ref_vec.GetLength() <= short_tol:
+        return None, u"đoạn curve gốc quá ngắn"
+
+    try:
+        ref_s0 = proj_fn(ref_p0)
+        ref_s1 = proj_fn(ref_p1)
+    except Exception as ex:
+        return None, u"lỗi chiếu tọa độ: {0}".format(ex)
+
+    dsx = ref_s1.X - ref_s0.X
+    if abs(dsx) <= 1e-6:
+        return None, u"đường Level không nằm ngang trên Sheet"
+
+    if dsx > 0.0:
+        t0 = (target_left_x - ref_s0.X) / float(dsx)
+        t1 = (target_right_x - ref_s0.X) / float(dsx)
+    else:
+        t0 = (target_right_x - ref_s0.X) / float(dsx)
+        t1 = (target_left_x - ref_s0.X) / float(dsx)
+
+    if t1 <= t0:
+        return None, u"tọa độ đích không hợp lệ (t1 <= t0)"
+
+    new_p0 = ref_p0 + ref_vec.Multiply(t0)
+    new_p1 = ref_p0 + ref_vec.Multiply(t1)
+    if new_p0.DistanceTo(new_p1) <= short_tol:
+        return None, u"đoạn Level sau khi kéo quá ngắn"
+
+    return Line.CreateBound(new_p0, new_p1), None
+
+
+def _try_apply_curve_2d(doc, lvl, view, proj_fn, target_left_x, target_right_x, short_tol):
+    """Chuyển Level sang 2D và gán curve mới. Trả về (ok, error_msg)."""
+    try:
+        ext0 = lvl.GetDatumExtentTypeInView(DatumEnds.End0, view)
+        ext1 = lvl.GetDatumExtentTypeInView(DatumEnds.End1, view)
+    except Exception:
+        ext0 = None
+        ext1 = None
+
+    switched_to_2d = False
+    try:
+        if ext0 != DatumExtentType.ViewSpecific:
+            lvl.SetDatumExtentType(DatumEnds.End0, view, DatumExtentType.ViewSpecific)
+            switched_to_2d = True
+        if ext1 != DatumExtentType.ViewSpecific:
+            lvl.SetDatumExtentType(DatumEnds.End1, view, DatumExtentType.ViewSpecific)
+            switched_to_2d = True
+    except Exception as ex:
+        return False, u"không thể chuyển Level sang 2D (có thể đang gắn Scope Box): {0}".format(ex)
+
+    new_line, err = _compute_2d_level_line(lvl, view, proj_fn, target_left_x, target_right_x, short_tol)
+    if new_line is None and switched_to_2d:
+        try:
+            doc.Regenerate()
+        except Exception:
+            pass
+        new_line, err = _compute_2d_level_line(lvl, view, proj_fn, target_left_x, target_right_x, short_tol)
+
+    if new_line is None:
+        return False, err
+
+    try:
+        lvl.SetCurveInView(DatumExtentType.ViewSpecific, view, new_line)
+        return True, None
+    except Exception as first_ex:
+        try:
+            doc.Regenerate()
+            retry_line, retry_err = _compute_2d_level_line(
+                lvl, view, proj_fn, target_left_x, target_right_x, short_tol
+            )
+            if retry_line is not None:
+                lvl.SetCurveInView(DatumExtentType.ViewSpecific, view, retry_line)
+                return True, None
+            return False, retry_err or str(first_ex)
+        except Exception as second_ex:
+            return False, str(second_ex)
+
+
+def _set_level_curve_2d(doc, lvl, view, proj_fn, target_left_x, target_right_x, short_tol):
+    """Chuyển Level sang 2D và gán chính xác đường mới (tự tạm mở Pin nếu cần trên Revit 2024)."""
+    ok, err = _try_apply_curve_2d(doc, lvl, view, proj_fn, target_left_x, target_right_x, short_tol)
+    if ok:
+        return True, None
+
+    was_pinned = False
+    try:
+        was_pinned = bool(lvl.Pinned)
+    except Exception:
+        was_pinned = False
+
+    if was_pinned:
+        try:
+            lvl.Pinned = False
+            ok2, err2 = _try_apply_curve_2d(
+                doc, lvl, view, proj_fn, target_left_x, target_right_x, short_tol
+            )
+            return ok2, err2
+        except Exception as ex:
+            return False, str(ex)
+        finally:
+            try:
+                lvl.Pinned = True
+            except Exception:
+                pass
+
+    return False, err
+
+
+def apply_level_target(doc, item_plan, short_tol):
+    """
+    Chuyển Level sang 2D, kéo 2 đầu mút chính xác theo tọa độ Sheet và luôn cập nhật trạng thái Bubble.
+    Trả về (changed, error_msg).
+    """
     seg = item_plan["seg"]
     lvl = seg.level
     view = seg.view
-    m2p = seg.m2p
-    p2s = seg.p2s
+    proj_fn = seg.proj_fn
 
     target_left_x = item_plan["target_left_x"]
     target_right_x = item_plan["target_right_x"]
@@ -952,66 +1583,19 @@ def apply_level_target(item_plan, short_tol):
     want_right_bubble = item_plan["want_right_bubble"]
 
     changed = False
+    err_msg = None
 
-    # 1. Cập nhật đường 2D Level
     need_curve_change = (
         abs(target_left_x - seg.x_left) > MOVE_EPSILON_FT
         or abs(target_right_x - seg.x_right) > MOVE_EPSILON_FT
     )
-
     if need_curve_change:
-        try:
-            lvl.SetDatumExtentType(DatumEnds.End0, view, DatumExtentType.ViewSpecific)
-            lvl.SetDatumExtentType(DatumEnds.End1, view, DatumExtentType.ViewSpecific)
-        except Exception:
-            return False
-
-        ref_crv = get_first_line_in_view(lvl, DatumExtentType.ViewSpecific, view)
-        if ref_crv is None:
-            ref_crv = get_first_line_in_view(lvl, DatumExtentType.Model, view)
-        if ref_crv is None:
-            return False
-
-        ref_p0 = ref_crv.GetEndPoint(0)
-        ref_p1 = ref_crv.GetEndPoint(1)
-        ref_vec = ref_p1 - ref_p0
-        if ref_vec.GetLength() <= short_tol:
-            return False
-
-        try:
-            ref_s0 = p2s.OfPoint(m2p.OfPoint(ref_p0))
-            ref_s1 = p2s.OfPoint(m2p.OfPoint(ref_p1))
-        except Exception:
-            return False
-
-        dsx = ref_s1.X - ref_s0.X
-        if abs(dsx) <= 1e-6:
-            return False
-
-        # Giữ nguyên chiều End0 -> End1 của đường gốc để tránh lỗi SetCurveInView hoặc đảo Bubble
-        if dsx > 0.0:
-            t0 = (target_left_x - ref_s0.X) / float(dsx)
-            t1 = (target_right_x - ref_s0.X) / float(dsx)
-        else:
-            t0 = (target_right_x - ref_s0.X) / float(dsx)
-            t1 = (target_left_x - ref_s0.X) / float(dsx)
-
-        if t1 <= t0:
-            return False
-
-        new_p0 = ref_p0 + ref_vec.Multiply(t0)
-        new_p1 = ref_p0 + ref_vec.Multiply(t1)
-        if new_p0.DistanceTo(new_p1) <= short_tol:
-            return False
-
-        try:
-            new_line = Line.CreateBound(new_p0, new_p1)
-            lvl.SetCurveInView(DatumExtentType.ViewSpecific, view, new_line)
+        ok, err = _set_level_curve_2d(doc, lvl, view, proj_fn, target_left_x, target_right_x, short_tol)
+        if ok:
             changed = True
-        except Exception:
-            return False
+        elif err:
+            err_msg = u"- {0} ({1}): {2}".format(view.Name, lvl.Name, err)
 
-    # 2. Cập nhật hiển thị Bubble (chỉ giữ đầu trái của Viewport đầu tiên trong chuỗi)
     for end_enum, want_vis in (
         (seg.left_end, want_left_bubble),
         (seg.right_end, want_right_bubble),
@@ -1027,7 +1611,7 @@ def apply_level_target(item_plan, short_tol):
         except Exception:
             pass
 
-    return changed
+    return changed, err_msg
 
 
 def capture_viewport_label_positions(doc, viewports):
@@ -1099,7 +1683,7 @@ def main():
     if not viewports:
         return
 
-    segments, transform_supported = collect_level_segments(doc, viewports)
+    segments, transform_supported, collect_warnings = collect_level_segments(doc, viewports)
     if not segments:
         if not transform_supported:
             TaskDialog.Show(
@@ -1107,10 +1691,11 @@ def main():
                 u"Phiên bản Revit hiện tại không hỗ trợ phép chiếu Viewport sang Sheet."
             )
         else:
-            TaskDialog.Show(
-                u"Thông báo",
-                u"Không tìm thấy đường Level (Host) nằm ngang nào đang hiển thị trong các Viewport đã chọn."
-            )
+            detail = u"\n".join(collect_warnings[:12]) if collect_warnings else u""
+            msg = u"Không tìm thấy đường Level (Host) nằm ngang nào đang hiển thị trong các Viewport đã chọn."
+            if detail:
+                msg = msg + u"\n\nChi tiết:\n" + detail
+            TaskDialog.Show(u"Thông báo", msg)
         return
 
     frame = get_sheet_inner_frame(doc, active_view)
@@ -1132,11 +1717,15 @@ def main():
 
     tx = Transaction(doc, "Extend Level 2D")
     tx.Start()
+    apply_errors = []
     try:
         changed_count = 0
         for plan in all_plans:
-            if apply_level_target(plan, short_tol):
+            ok_changed, err_msg = apply_level_target(doc, plan, short_tol)
+            if ok_changed:
                 changed_count += 1
+            if err_msg:
+                apply_errors.append(err_msg)
 
         if changed_count > 0:
             doc.Regenerate()
@@ -1151,6 +1740,16 @@ def main():
 
     if changed_count > 0:
         uidoc.RefreshActiveView()
+
+    all_issues = collect_warnings + apply_errors
+    if all_issues:
+        preview = all_issues[:12]
+        if len(all_issues) > 12:
+            preview.append(u"... và {0} cảnh báo khác.".format(len(all_issues) - 12))
+        TaskDialog.Show(
+            u"Extend Level - Cảnh báo",
+            u"Một số Viewport không thể extend Level:\n\n" + u"\n".join(preview)
+        )
 
 
 if __name__ == "__main__":

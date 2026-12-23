@@ -55,11 +55,13 @@ doc = revit.doc
 uidoc = revit.uidoc
 
 CONFIG_FIRST_LEFT_MM_KEY = "layout_first_crop_left_mm"
+CONFIG_LABEL_BELOW_LEVEL_MM_KEY = "layout_label_below_level_mm"
 
 # ==============================================================================
-# THÔNG SỐ CHUẨN LAYOUT TRÊN KHỔ GIẤY (mm trên Sheet)
+# THÔNG SỐ CHUẨN LAYOUT TRÊN KHỔ GIẤY (mm trên Sheet) — REVIT 2024.3.6
 # ==============================================================================
-FIRST_CROP_LEFT_FROM_INNER_FRAME_MM = 68.0  # Giá trị mặc định: mép trái Crop View đầu tiên cách khung trong 68mm
+FIRST_CROP_LEFT_FROM_INNER_FRAME_MM = 68.0  # Mặc định: mép trái Crop View đầu tiên cách khung trong 68mm
+DEFAULT_LABEL_BELOW_LEVEL_MM = 17.0         # Mặc định: tên Viewport cách đường Level thấy được 17mm
 FALLBACK_FRAME_MARGIN_MM = 10.0             # Lề dự phòng nếu không đọc được viền trong TitleBlock
 RIGHT_INNER_PADDING_MM = 1.5                # Cách mép phải vùng vẽ tối thiểu 1.5mm
 TOP_BOTTOM_MAX_PADDING_MM = 8.0             # Lề trên/dưới tối đa trong khung trong
@@ -72,7 +74,6 @@ PREFERRED_MAX_GAP_X_MM = 4.0                # Khoảng cách ngang đẹp tối 
 MIN_GAP_X_MM = 0.2                          # Khoảng cách ngang tối thiểu giữa các view (trên box đã bù padding)
 PREFERRED_MAX_GAP_Y_MM = 18.0               # Khoảng cách dọc đẹp tối đa giữa các hàng
 MIN_GAP_Y_MM = 1.0                          # Khoảng cách dọc tối thiểu giữa các hàng
-LABEL_GAP_BELOW_ROW_MM = -1.5               # Bù trừ padding của BoxOutline & LabelOutline để chữ sát đẹp dưới trục (~2.5mm)
 DEFAULT_LABEL_HEIGHT_MM = 4.5               # Chiều cao dự phòng của tên Viewport nếu không đo được
 DEFAULT_GRID_BUBBLE_DIAMETER_MM = 3.2       # Đường kính dự phòng của bubble Grid trên khổ giấy (mm)
 
@@ -83,10 +84,14 @@ XAML_OFFSET_DIALOG = u"""
 <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       Margin="16"
-      Width="340">
+      Width="440">
     <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/>
-        <RowDefinition Height="10"/>
+        <RowDefinition Height="6"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="12"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="6"/>
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="16"/>
         <RowDefinition Height="Auto"/>
@@ -105,7 +110,20 @@ XAML_OFFSET_DIALOG = u"""
              Padding="6,3"
              VerticalContentAlignment="Center"/>
 
-    <StackPanel Grid.Row="4"
+    <TextBlock Grid.Row="4"
+               Text="Khoảng cách tên Viewport cách Level thấy được (mm):"
+               TextWrapping="Wrap"
+               FontSize="12.5"
+               FontWeight="SemiBold"/>
+
+    <TextBox Grid.Row="6"
+             x:Name="txtLabelBelowLevel"
+             Height="28"
+             FontSize="13"
+             Padding="6,3"
+             VerticalContentAlignment="Center"/>
+
+    <StackPanel Grid.Row="8"
                 Orientation="Horizontal"
                 HorizontalAlignment="Right">
         <Button x:Name="btnCancel"
@@ -124,8 +142,12 @@ XAML_OFFSET_DIALOG = u"""
 """
 
 
-class LayoutLeftOffsetWindow(Window):
-    def __init__(self, default_mm=FIRST_CROP_LEFT_FROM_INNER_FRAME_MM):
+class LayoutOptionWindow(Window):
+    def __init__(
+        self,
+        default_left_mm=FIRST_CROP_LEFT_FROM_INNER_FRAME_MM,
+        default_label_mm=DEFAULT_LABEL_BELOW_LEVEL_MM,
+    ):
         self.Title = u"Layout"
         self.SizeToContent = SizeToContent.WidthAndHeight
         self.WindowStartupLocation = WindowStartupLocation.CenterScreen
@@ -136,10 +158,12 @@ class LayoutLeftOffsetWindow(Window):
         self.Content = root
 
         self.txt_offset = root.FindName("txtOffset")
+        self.txt_label_below = root.FindName("txtLabelBelowLevel")
         self.btn_ok = root.FindName("btnOk")
         self.btn_cancel = root.FindName("btnCancel")
 
-        self.txt_offset.Text = u"{:g}".format(float(default_mm))
+        self.txt_offset.Text = u"{:g}".format(float(default_left_mm))
+        self.txt_label_below.Text = u"{:g}".format(float(default_label_mm))
         self.txt_offset.SelectAll()
         self.txt_offset.Focus()
 
@@ -147,27 +171,31 @@ class LayoutLeftOffsetWindow(Window):
         self.btn_cancel.Click += self.on_cancel
 
         self.offset_mm = None
+        self.label_below_level_mm = None
         self.confirmed = False
 
     def on_ok(self, sender, args):
-        raw = (self.txt_offset.Text or u"").strip().replace(u",", u".")
+        raw_left = (self.txt_offset.Text or u"").strip().replace(u",", u".")
+        raw_lbl = (self.txt_label_below.Text or u"").strip().replace(u",", u".")
         try:
-            val = float(raw)
+            val_left = float(raw_left)
+            val_lbl = float(raw_lbl)
         except ValueError:
             forms.alert(
-                u"Vui lòng nhập một giá trị số hợp lệ (mm).",
+                u"Vui lòng nhập giá trị số hợp lệ (mm) cho cả 2 ô.",
                 title=u"Layout",
             )
             return
 
-        if val < 0.0:
+        if val_left < 0.0:
             forms.alert(
-                u"Khoảng cách phải lớn hơn hoặc bằng 0.",
+                u"Khoảng cách mép trái Crop View đến khung trong phải lớn hơn hoặc bằng 0.",
                 title=u"Layout",
             )
             return
 
-        self.offset_mm = val
+        self.offset_mm = val_left
+        self.label_below_level_mm = val_lbl
         self.confirmed = True
         self.Close()
 
@@ -191,10 +219,7 @@ def eid_int(eid):
     try:
         return int(eid.Value)
     except Exception:
-        try:
-            return int(eid.IntegerValue)
-        except Exception:
-            return -1
+        return -1
 
 
 def mm_to_ft(mm):
@@ -794,12 +819,38 @@ def get_link_doc_key(link_doc):
     return u"link_{}".format(id(link_doc))
 
 
-def _resolve_linked_view_for_host_view(host_view, link_inst, link_doc):
-    """Revit 2024+: lấy LinkedView nếu host_view đang hiển thị link ở chế độ By Linked View."""
+def _get_effective_link_overrides(host_view, cid):
+    """Đọc RevitLinkGraphicsSettings trên host_view và cả ViewTemplate nếu host_view đang gắn template."""
+    views_to_check = [host_view]
+    try:
+        vt_id = host_view.ViewTemplateId
+        if vt_id is not None and vt_id != ElementId.InvalidElementId:
+            vt = doc.GetElement(vt_id)
+            if isinstance(vt, View):
+                views_to_check.append(vt)
+    except Exception:
+        pass
+
+    for v in views_to_check:
+        if not hasattr(v, "GetLinkOverrides"):
+            continue
+        try:
+            lgs = v.GetLinkOverrides(cid)
+            if lgs is not None:
+                return lgs
+        except Exception:
+            pass
+    return None
+
+
+def _resolve_link_graphics_info(host_view, link_inst, link_doc):
+    """
+    Revit 2024+: trả về (vis_mode, linked_view) của link trong host_view:
+      - vis_mode: 'ByLinkedView' | 'Custom' | 'ByHostView' | 'Unknown'
+      - linked_view: View trong link_doc nếu chế độ là ByLinkedView, ngược lại None.
+    """
     if host_view is None or link_inst is None or link_doc is None:
-        return None
-    if not hasattr(host_view, "GetLinkOverrides"):
-        return None
+        return "Unknown", None
 
     cand_ids = [link_inst.Id]
     try:
@@ -809,28 +860,43 @@ def _resolve_linked_view_for_host_view(host_view, link_inst, link_doc):
     except Exception:
         pass
 
+    detected_mode = "Unknown"
     for cid in cand_ids:
+        lgs = _get_effective_link_overrides(host_view, cid)
+        if lgs is None:
+            continue
         try:
-            lgs = host_view.GetLinkOverrides(cid)
-            if lgs is None:
-                continue
             lvis = getattr(lgs, "LinkVisibility", None)
-            if lvis is not None and "ByLinkView" not in str(lvis):
-                continue
-            lvid = getattr(lgs, "LinkedViewId", None)
-            if lvid is not None and lvid != ElementId.InvalidElementId:
-                lv = link_doc.GetElement(lvid)
-                if isinstance(lv, View):
-                    return lv
+            lvis_str = str(lvis) if lvis is not None else ""
         except Exception:
-            pass
-    return None
+            lvis_str = ""
+
+        if "ByLinkView" in lvis_str:
+            detected_mode = "ByLinkedView"
+            try:
+                lvid = getattr(lgs, "LinkedViewId", None)
+                if lvid is not None and lvid != ElementId.InvalidElementId:
+                    lv = link_doc.GetElement(lvid)
+                    if isinstance(lv, View):
+                        return "ByLinkedView", lv
+            except Exception:
+                pass
+        elif "Custom" in lvis_str:
+            if detected_mode == "Unknown":
+                detected_mode = "Custom"
+        elif "ByHostView" in lvis_str:
+            if detected_mode == "Unknown":
+                detected_mode = "ByHostView"
+
+    return detected_mode, None
 
 
 def get_visible_links_in_view(view):
     """
     Trả về danh sách các RevitLinkInstance đang load và hiển thị trong view:
-      [{"inst": link_inst, "doc": link_doc, "key": doc_key, "tf": link_tf, "linked_view": lv_or_None}, ...]
+      [{"inst": link_inst, "doc": link_doc, "key": doc_key, "tf": link_tf,
+        "linked_view": lv_or_None, "vis_mode": str}, ...]
+    Hợp nhất cả collector theo view lẫn toàn bộ document để không bỏ sót Link khi có nhiều file Link.
     """
     if view is None:
         return []
@@ -851,19 +917,17 @@ def get_visible_links_in_view(view):
     except Exception:
         pass
 
-    # Fallback: đôi khi RevitLinkInstance không xuất hiện trong view collector nếu chỉ hiện Datum
-    if not collectors or not collectors[0]:
-        try:
-            collectors.append(
-                list(
-                    FilteredElementCollector(doc)
-                    .OfClass(RevitLinkInstance)
-                    .WhereElementIsNotElementType()
-                    .ToElements()
-                )
+    try:
+        collectors.append(
+            list(
+                FilteredElementCollector(doc)
+                .OfClass(RevitLinkInstance)
+                .WhereElementIsNotElementType()
+                .ToElements()
             )
-        except Exception:
-            pass
+        )
+    except Exception:
+        pass
 
     for raw_list in collectors:
         for li in raw_list:
@@ -877,6 +941,12 @@ def get_visible_links_in_view(view):
             except Exception:
                 pass
             try:
+                ltype = doc.GetElement(li.GetTypeId())
+                if ltype is not None and ltype.IsHidden(view):
+                    continue
+            except Exception:
+                pass
+            try:
                 ldoc = li.GetLinkDocument()
             except Exception:
                 ldoc = None
@@ -886,36 +956,216 @@ def get_visible_links_in_view(view):
                 ltf = li.GetTotalTransform()
             except Exception:
                 ltf = None
-            lview = _resolve_linked_view_for_host_view(view, li, ldoc)
+            vis_mode, lview = _resolve_link_graphics_info(view, li, ldoc)
             links.append({
                 "inst": li,
                 "doc": ldoc,
                 "key": get_link_doc_key(ldoc),
                 "tf": ltf,
                 "linked_view": lview,
+                "vis_mode": vis_mode,
             })
 
     return links
 
 
-def get_crop_bounds_via_transforms(vp, view, box_bounds, visible_links=None):
+def _make_outline_projector(vp, view, box_bounds=None):
     """
-    Revit 2022+: chiếu chính xác biên Crop Region từ Model space -> Projection -> Sheet space.
-    Hỗ trợ cả Crop View của file Host lẫn trường hợp Host tắt Crop và ăn theo Linked View (By Linked View).
+    Phép chiếu Model (Host XYZ) -> Sheet (XYZ) hoàn toàn độc lập với GetProjectionToSheetTransform()
+    và GetModelToProjectionTransforms():
+    - Dựa trên view.Outline (View Paper Space) + tâm Viewport BoxOutline trên Sheet + CropBox/ViewDirection.
+    - Tự động hiệu chuẩn gốc tọa độ (CropBox.Transform.Origin / view.Origin / XYZ.Zero) dựa trên view.Outline,
+      đảm bảo chính xác 0.000 mm ngay cả khi view có Crop đa giác, Split, Callout hoặc API p2s/m2p bị lỗi.
     """
-    if not (
-        hasattr(vp, "GetProjectionToSheetTransform")
-        and hasattr(view, "GetModelToProjectionTransforms")
-    ):
-        return None
+    try:
+        ol = view.Outline
+        if ol is None:
+            return None, "no_outline"
+        ol_min_u = float(ol.Min.U)
+        ol_max_u = float(ol.Max.U)
+        ol_min_v = float(ol.Min.V)
+        ol_max_v = float(ol.Max.V)
+        ol_cu = 0.5 * (ol_min_u + ol_max_u)
+        ol_cv = 0.5 * (ol_min_v + ol_max_v)
+        scale = float(view.Scale)
+        if scale <= 0.0:
+            return None, "invalid_scale"
+    except Exception as ex:
+        return None, "outline_err:" + str(ex)
+
+    cx = None
+    cy = None
+    if box_bounds is not None:
+        cx = 0.5 * (box_bounds[0] + box_bounds[1])
+        cy = 0.5 * (box_bounds[2] + box_bounds[3])
+    else:
+        try:
+            bc = vp.GetBoxCenter()
+            if bc is not None:
+                cx = float(bc.X)
+                cy = float(bc.Y)
+        except Exception:
+            pass
+    if cx is None or cy is None:
+        return None, "no_box_center"
+
+    modes = []
+    cb = None
+    try:
+        cb = view.CropBox
+    except Exception:
+        cb = None
+
+    if cb is not None and cb.Transform is not None:
+        try:
+            cb_inv = cb.Transform.Inverse
+            def _uv_cb(pt, _inv=cb_inv, _sc=scale):
+                pl = _inv.OfPoint(pt)
+                return pl.X / _sc, pl.Y / _sc
+            modes.append(("cb_local", _uv_cb))
+        except Exception:
+            pass
 
     try:
-        p2s = vp.GetProjectionToSheetTransform()
-        m2p_list = list(view.GetModelToProjectionTransforms())
-    except Exception:
-        return None
+        v_right = view.RightDirection.Normalize()
+        v_up = view.UpDirection.Normalize()
+        v_orig = view.Origin
 
-    if p2s is None or not m2p_list:
+        def _uv_orig(pt, _r=v_right, _u=v_up, _o=v_orig, _sc=scale):
+            d = pt - _o
+            return d.DotProduct(_r) / _sc, d.DotProduct(_u) / _sc
+        modes.append(("view_origin", _uv_orig))
+
+        def _uv_zero(pt, _r=v_right, _u=v_up, _sc=scale):
+            return pt.DotProduct(_r) / _sc, pt.DotProduct(_u) / _sc
+        modes.append(("world_zero", _uv_zero))
+    except Exception:
+        pass
+
+    if not modes:
+        return None, "no_uv_modes"
+
+    # Chọn mode khớp chính xác nhất với view.Outline bằng cách chiếu thử các điểm Crop Region / CropBox
+    chosen_mode_name, chosen_uv = modes[0]
+    probe_pts = []
+    try:
+        sm = view.GetCropRegionShapeManager()
+        if sm is not None and sm.Valid:
+            for loop in sm.GetCropShape():
+                probe_pts.extend(sample_curve_loop_points(loop))
+    except Exception:
+        pass
+    if not probe_pts and cb is not None:
+        probe_pts = sample_crop_box_corners(cb)
+
+    if probe_pts:
+        best_score = None
+        for mname, uv_fn in modes:
+            try:
+                uvs = [uv_fn(p) for p in probe_pts]
+                min_u = min(t[0] for t in uvs)
+                max_u = max(t[0] for t in uvs)
+                min_v = min(t[1] for t in uvs)
+                max_v = max(t[1] for t in uvs)
+                over = (
+                    max(0.0, ol_min_u - min_u)
+                    + max(0.0, max_u - ol_max_u)
+                    + max(0.0, ol_min_v - min_v)
+                    + max(0.0, max_v - ol_max_v)
+                )
+                center_err = abs(0.5 * (min_u + max_u) - ol_cu) + abs(0.5 * (min_v + max_v) - ol_cv)
+                score = over * 100.0 + center_err
+                if best_score is None or score < best_score:
+                    best_score = score
+                    chosen_mode_name = mname
+                    chosen_uv = uv_fn
+            except Exception:
+                pass
+
+    def _project(pt, _uv=chosen_uv, _cx=cx, _cy=cy, _cu=ol_cu, _cv=ol_cv):
+        u, v = _uv(pt)
+        return XYZ(_cx + (u - _cu), _cy + (v - _cv), 0.0)
+
+    return _project, "outline_" + chosen_mode_name
+
+
+def get_model_to_sheet_projector(vp, view, box_bounds=None):
+    """
+    Trả về (proj_fn, proj_mode, api_err) biến đổi tọa độ Model (Host XYZ) -> Sheet (XYZ):
+      - Tầng 1: Revit API GetProjectionToSheetTransform() + GetModelToProjectionTransforms()
+        (có kiểm chứng kết quả chiếu CropBox không văng ra ngoài box_bounds).
+      - Tầng 2 (Fallback toán học chuẩn 100%): view.Outline + Viewport BoxCenter + CropBox/ViewDirection,
+        đảm bảo hoạt động ổn định trên MỌI Viewport kể cả khi Tầng 1 trả về rỗng hoặc ném lỗi.
+    """
+    if view is None or vp is None:
+        return None, "none", "null_view_or_vp"
+
+    api_err = ""
+    if hasattr(vp, "GetProjectionToSheetTransform") and hasattr(view, "GetModelToProjectionTransforms"):
+        try:
+            p2s = vp.GetProjectionToSheetTransform()
+            m2p_list = list(view.GetModelToProjectionTransforms())
+            if p2s is not None and m2p_list:
+                valid_m2p = None
+                for twb in m2p_list:
+                    try:
+                        cand_m2p = twb.GetModelToProjectionTransform()
+                        if cand_m2p is not None:
+                            valid_m2p = cand_m2p
+                            break
+                    except Exception:
+                        pass
+
+                if valid_m2p is not None:
+                    def _proj_api(pt, _p2s=p2s, _m2p=valid_m2p):
+                        return _p2s.OfPoint(_m2p.OfPoint(pt))
+
+                    # Kiểm chứng nhanh Tầng 1 bằng CropBox (nếu có) xem có nằm trong phạm vi box_bounds không
+                    api_ok = True
+                    if box_bounds is not None:
+                        try:
+                            cb = view.CropBox
+                            if cb is not None:
+                                cb_pts = sample_crop_box_corners(cb)
+                                if cb_pts:
+                                    sps = [_proj_api(p) for p in cb_pts]
+                                    b_min_x, b_max_x, b_min_y, b_max_y = box_bounds
+                                    pad = mm_to_ft(25.0)
+                                    if (
+                                        max(p.X for p in sps) < b_min_x - pad
+                                        or min(p.X for p in sps) > b_max_x + pad
+                                        or max(p.Y for p in sps) < b_min_y - pad
+                                        or min(p.Y for p in sps) > b_max_y + pad
+                                    ):
+                                        api_ok = False
+                                        api_err = "api_out_of_box"
+                        except Exception:
+                            pass
+
+                    if api_ok:
+                        return _proj_api, "api_p2s_m2p", ""
+                else:
+                    api_err = "empty_valid_m2p"
+            else:
+                api_err = "null_p2s_or_empty_m2p_list"
+        except Exception as ex:
+            api_err = str(ex)
+    else:
+        api_err = "no_api_methods"
+
+    proj_ol, mode_ol = _make_outline_projector(vp, view, box_bounds)
+    if proj_ol is not None:
+        return proj_ol, mode_ol, api_err
+    return None, "failed", api_err + "|" + str(mode_ol)
+
+
+def get_crop_bounds_via_transforms(vp, view, box_bounds, visible_links=None):
+    """
+    Chiếu chính xác biên Crop Region từ Model space -> Sheet space (hỗ trợ cả Tầng 1 API p2s/m2p
+    lẫn Tầng 2 toán học view.Outline + BoxCenter khi API p2s/m2p lỗi trên một số Viewport).
+    Hỗ trợ cả Crop View của file Host lẫn trường hợp Host tắt Crop và ăn theo Linked View (By Linked View).
+    """
+    if view is None or vp is None:
         return None
 
     host_crop_active = False
@@ -926,51 +1176,79 @@ def get_crop_bounds_via_transforms(vp, view, box_bounds, visible_links=None):
 
     sheet_pts = []
 
-    if host_crop_active:
-        for twb in m2p_list:
-            try:
-                m2p = twb.GetModelToProjectionTransform()
-                if m2p is None:
-                    continue
-            except Exception:
-                continue
+    # Ưu tiên Tầng 1 (hỗ trợ đầy đủ Split Crop Region nhiều TransformWithBoundary)
+    if host_crop_active and hasattr(vp, "GetProjectionToSheetTransform") and hasattr(view, "GetModelToProjectionTransforms"):
+        try:
+            p2s = vp.GetProjectionToSheetTransform()
+            m2p_list = list(view.GetModelToProjectionTransforms())
+        except Exception:
+            p2s = None
+            m2p_list = []
 
-            model_pts = []
-            try:
-                boundary = twb.GetBoundary()
-                if boundary is not None:
-                    model_pts.extend(sample_curve_loop_points(boundary))
-            except Exception:
-                pass
-
-            if not model_pts:
+        if p2s is not None and m2p_list:
+            for twb in m2p_list:
                 try:
-                    shape_mgr = view.GetCropRegionShapeManager()
-                    if shape_mgr is not None and shape_mgr.Valid:
-                        for loop in shape_mgr.GetCropShape():
-                            model_pts.extend(sample_curve_loop_points(loop))
+                    m2p = twb.GetModelToProjectionTransform()
+                    if m2p is None:
+                        continue
+                except Exception:
+                    continue
+
+                model_pts = []
+                try:
+                    boundary = twb.GetBoundary()
+                    if boundary is not None:
+                        model_pts.extend(sample_curve_loop_points(boundary))
                 except Exception:
                     pass
 
+                if not model_pts:
+                    try:
+                        shape_mgr = view.GetCropRegionShapeManager()
+                        if shape_mgr is not None and shape_mgr.Valid:
+                            for loop in shape_mgr.GetCropShape():
+                                model_pts.extend(sample_curve_loop_points(loop))
+                    except Exception:
+                        pass
+
+                if not model_pts:
+                    try:
+                        model_pts.extend(sample_crop_box_corners(view.CropBox))
+                    except Exception:
+                        pass
+
+                for mp in model_pts:
+                    try:
+                        sheet_pts.append(p2s.OfPoint(m2p.OfPoint(mp)))
+                    except Exception:
+                        pass
+
+    # Fallback Tầng 2 (hoặc Linked View): dùng bộ chiếu thống nhất get_model_to_sheet_projector
+    if not sheet_pts:
+        proj_fn, _, _ = get_model_to_sheet_projector(vp, view, box_bounds)
+        if proj_fn is None:
+            return None
+
+        if host_crop_active:
+            model_pts = []
+            try:
+                shape_mgr = view.GetCropRegionShapeManager()
+                if shape_mgr is not None and shape_mgr.Valid:
+                    for loop in shape_mgr.GetCropShape():
+                        model_pts.extend(sample_curve_loop_points(loop))
+            except Exception:
+                pass
             if not model_pts:
                 try:
                     model_pts.extend(sample_crop_box_corners(view.CropBox))
                 except Exception:
                     pass
-
             for mp in model_pts:
                 try:
-                    sp = p2s.OfPoint(m2p.OfPoint(mp))
-                    sheet_pts.append(sp)
+                    sheet_pts.append(proj_fn(mp))
                 except Exception:
                     pass
-    elif visible_links:
-        # Nếu Host view không bật CropBox nhưng đang dùng By Linked View có bật CropBox
-        try:
-            m2p = m2p_list[0].GetModelToProjectionTransform()
-        except Exception:
-            m2p = None
-        if m2p is not None:
+        elif visible_links:
             for lk in visible_links:
                 lv = lk.get("linked_view")
                 ltf = lk.get("tf")
@@ -998,8 +1276,7 @@ def get_crop_bounds_via_transforms(vp, view, box_bounds, visible_links=None):
 
                 for lp in link_pts:
                     try:
-                        mp = _transform_pt(lp, ltf)
-                        sheet_pts.append(p2s.OfPoint(m2p.OfPoint(mp)))
+                        sheet_pts.append(proj_fn(_transform_pt(lp, ltf)))
                     except Exception:
                         pass
 
@@ -1106,7 +1383,7 @@ def _build_excluded_level_cat_ids():
 EXCLUDED_CONTENT_CAT_IDS = _build_excluded_level_cat_ids()
 
 
-def _scan_non_level_content_x(target_doc, target_view, tf_to_host, m2p, p2s, b_min_x, b_max_x, pad_tol, cur_min_x, cur_max_x):
+def _scan_non_level_content_x(target_doc, target_view, tf_to_host, proj_fn, b_min_x, b_max_x, pad_tol, cur_min_x, cur_max_x):
     """Quét toàn bộ phần tử ViewSpecific & Grid (trừ Level) trong target_doc/target_view, chiếu lên Sheet."""
     found_any_annot = False
     try:
@@ -1139,7 +1416,7 @@ def _scan_non_level_content_x(target_doc, target_view, tf_to_host, m2p, p2s, b_m
             xs = []
             for pt in corners:
                 hp = _transform_pt(pt, tf_to_host)
-                sp = p2s.OfPoint(m2p.OfPoint(hp))
+                sp = proj_fn(hp)
                 xs.append(sp.X)
             if not xs:
                 continue
@@ -1170,26 +1447,8 @@ def get_content_x_bounds_without_levels(vp, view, crop_bounds, box_bounds, visib
     (Crop View + Dimension + Tag + Text + Grid + Detail/Annotation...) từ cả Host và Revit Link,
     BỎ QUA phần kéo dài của Level (OST_Levels / OST_LevelHeads).
     """
-    if view is None or not (
-        hasattr(vp, "GetProjectionToSheetTransform")
-        and hasattr(view, "GetModelToProjectionTransforms")
-    ):
-        return None
-
-    try:
-        p2s = vp.GetProjectionToSheetTransform()
-        m2p_list = list(view.GetModelToProjectionTransforms())
-    except Exception:
-        return None
-
-    if p2s is None or not m2p_list:
-        return None
-
-    try:
-        m2p = m2p_list[0].GetModelToProjectionTransform()
-    except Exception:
-        return None
-    if m2p is None:
+    proj_fn, _, _ = get_model_to_sheet_projector(vp, view, box_bounds)
+    if proj_fn is None:
         return None
 
     c_min_x = crop_bounds[0]
@@ -1200,7 +1459,7 @@ def get_content_x_bounds_without_levels(vp, view, crop_bounds, box_bounds, visib
 
     # 1. Quét nội dung thuộc file Host
     c_min_x, c_max_x, found_host_annot = _scan_non_level_content_x(
-        doc, view, None, m2p, p2s, b_min_x, b_max_x, pad_tol, c_min_x, c_max_x
+        doc, view, None, proj_fn, b_min_x, b_max_x, pad_tol, c_min_x, c_max_x
     )
 
     # 2. Quét nội dung thuộc các file Revit Link (khi By Linked View)
@@ -1215,7 +1474,7 @@ def get_content_x_bounds_without_levels(vp, view, crop_bounds, box_bounds, visib
                 continue
             if lview is not None:
                 c_min_x, c_max_x, got_la = _scan_non_level_content_x(
-                    ldoc, lview, ltf, m2p, p2s, b_min_x, b_max_x, pad_tol, c_min_x, c_max_x
+                    ldoc, lview, ltf, proj_fn, b_min_x, b_max_x, pad_tol, c_min_x, c_max_x
                 )
                 if got_la:
                     found_link_annot = True
@@ -1245,7 +1504,7 @@ def get_content_x_bounds_without_levels(vp, view, crop_bounds, box_bounds, visib
     return c_min_x, c_max_x
 
 
-def _scan_level_right_x_in_view(target_doc, target_view, tf_to_host, m2p, p2s, box_bounds, cur_max_x):
+def _scan_level_right_x_in_view(target_doc, target_view, tf_to_host, proj_fn, box_bounds, cur_max_x):
     """Đọc tọa độ X đầu mút bên phải của các đường Level trong target_doc/target_view."""
     b_min_x, b_max_x, b_min_y, b_max_y = box_bounds
     tol = mm_to_ft(2.5)
@@ -1292,8 +1551,8 @@ def _scan_level_right_x_in_view(target_doc, target_view, tf_to_host, m2p, p2s, b
 
         for c in curves:
             try:
-                sp0 = p2s.OfPoint(m2p.OfPoint(_transform_pt(c.GetEndPoint(0), tf_to_host)))
-                sp1 = p2s.OfPoint(m2p.OfPoint(_transform_pt(c.GetEndPoint(1), tf_to_host)))
+                sp0 = proj_fn(_transform_pt(c.GetEndPoint(0), tf_to_host))
+                sp1 = proj_fn(_transform_pt(c.GetEndPoint(1), tf_to_host))
                 # Kiểm tra Level nằm trong dải chiều cao của Viewport
                 ly = 0.5 * (sp0.Y + sp1.Y)
                 if ly < b_min_y - tol or ly > b_max_y + tol:
@@ -1313,25 +1572,8 @@ def _scan_level_right_x_in_view(target_doc, target_view, tf_to_host, m2p, p2s, b
 
 def get_level_right_x_on_sheet(vp, view, crop_bounds, box_bounds, visible_links=None):
     """Đo chính xác tọa độ X trên Sheet của điểm đầu mút bên phải đường Level từ cả Host và Revit Link."""
-    if view is None or not (
-        hasattr(vp, "GetProjectionToSheetTransform")
-        and hasattr(view, "GetModelToProjectionTransforms")
-    ):
-        return None
-
-    try:
-        p2s = vp.GetProjectionToSheetTransform()
-        m2p_list = list(view.GetModelToProjectionTransforms())
-    except Exception:
-        return None
-    if p2s is None or not m2p_list:
-        return None
-
-    try:
-        m2p = m2p_list[0].GetModelToProjectionTransform()
-    except Exception:
-        return None
-    if m2p is None:
+    proj_fn, _, _ = get_model_to_sheet_projector(vp, view, box_bounds)
+    if proj_fn is None:
         return None
 
     max_lvl_x = None
@@ -1339,7 +1581,7 @@ def get_level_right_x_on_sheet(vp, view, crop_bounds, box_bounds, visible_links=
     # 1. Level thuộc file Host
     if not is_category_hidden_in_view(doc, view, BuiltInCategory.OST_Levels):
         max_lvl_x = _scan_level_right_x_in_view(
-            doc, view, None, m2p, p2s, box_bounds, max_lvl_x
+            doc, view, None, proj_fn, box_bounds, max_lvl_x
         )
 
     # 2. Level thuộc các file Revit Link
@@ -1360,10 +1602,10 @@ def get_level_right_x_on_sheet(vp, view, crop_bounds, box_bounds, visible_links=
             if lview is not None:
                 if not is_category_hidden_in_view(ldoc, lview, BuiltInCategory.OST_Levels):
                     max_lvl_x = _scan_level_right_x_in_view(
-                        ldoc, lview, ltf, m2p, p2s, box_bounds, max_lvl_x
+                        ldoc, lview, ltf, proj_fn, box_bounds, max_lvl_x
                     )
-            elif not host_lvl_hidden:
-                # By Host View: đo từ 3D BoundingBox của Level trong Link, kẹp trong BoxOutline
+            elif (not host_lvl_hidden) or lk.get("vis_mode") in ("Custom", "Unknown"):
+                # By Host View hoặc Custom: đo từ 3D BoundingBox của Level trong Link, kẹp trong BoxOutline
                 try:
                     link_lvls = (
                         FilteredElementCollector(ldoc)
@@ -1382,7 +1624,7 @@ def get_level_right_x_on_sheet(vp, view, crop_bounds, box_bounds, visible_links=
                         pts = sample_crop_box_corners(bb_l)
                         if not pts:
                             continue
-                        sps = [p2s.OfPoint(m2p.OfPoint(_transform_pt(p, ltf))) for p in pts]
+                        sps = [proj_fn(_transform_pt(p, ltf)) for p in pts]
                         min_y = min(p.Y for p in sps)
                         max_y = max(p.Y for p in sps)
                         if max_y < b_min_y - tol or min_y > b_max_y + tol:
@@ -1564,7 +1806,7 @@ def collect_grid_bubble_diameters(vps):
 
 
 def _scan_grid_bottom_y_in_view(
-    target_doc, doc_key, target_view, tf_to_host, m2p, p2s, crop_bounds, box_bounds, bubble_diam_map, cur_min_y
+    target_doc, doc_key, target_view, tf_to_host, proj_fn, crop_bounds, box_bounds, bubble_diam_map, cur_min_y
 ):
     """Đo mép dưới Bubble Grid cho các Grid hiển thị trong target_doc/target_view."""
     c_min_x, c_max_x, c_min_y, _ = crop_bounds
@@ -1624,8 +1866,8 @@ def _scan_grid_bottom_y_in_view(
 
         for c in curves:
             try:
-                sp0 = p2s.OfPoint(m2p.OfPoint(_transform_pt(c.GetEndPoint(0), tf_to_host)))
-                sp1 = p2s.OfPoint(m2p.OfPoint(_transform_pt(c.GetEndPoint(1), tf_to_host)))
+                sp0 = proj_fn(_transform_pt(c.GetEndPoint(0), tf_to_host))
+                sp1 = proj_fn(_transform_pt(c.GetEndPoint(1), tf_to_host))
 
                 if abs(sp0.X - sp1.X) > vert_tol:
                     continue
@@ -1663,25 +1905,8 @@ def get_grid_bottom_y_on_sheet(vp, view, crop_bounds, box_bounds, bubble_diam_ma
     Đo chính xác tọa độ Y trên Sheet của MÉP DƯỚI BUBBLE GRID hiển thị trong view
     cho cả file Host lẫn file Revit Link (cả chế độ By Linked View và By Host View).
     """
-    if view is None or not (
-        hasattr(vp, "GetProjectionToSheetTransform")
-        and hasattr(view, "GetModelToProjectionTransforms")
-    ):
-        return None
-
-    try:
-        p2s = vp.GetProjectionToSheetTransform()
-        m2p_list = list(view.GetModelToProjectionTransforms())
-    except Exception:
-        return None
-    if p2s is None or not m2p_list:
-        return None
-
-    try:
-        m2p = m2p_list[0].GetModelToProjectionTransform()
-    except Exception:
-        return None
-    if m2p is None:
+    proj_fn, _, _ = get_model_to_sheet_projector(vp, view, box_bounds)
+    if proj_fn is None:
         return None
 
     min_grid_y = None
@@ -1689,7 +1914,7 @@ def get_grid_bottom_y_on_sheet(vp, view, crop_bounds, box_bounds, bubble_diam_ma
     # 1. Grid thuộc file Host
     if not is_category_hidden_in_view(doc, view, BuiltInCategory.OST_Grids):
         min_grid_y = _scan_grid_bottom_y_in_view(
-            doc, "host", view, None, m2p, p2s, crop_bounds, box_bounds, bubble_diam_map, min_grid_y
+            doc, "host", view, None, proj_fn, crop_bounds, box_bounds, bubble_diam_map, min_grid_y
         )
 
     # 2. Grid thuộc các file Revit Link
@@ -1718,10 +1943,10 @@ def get_grid_bottom_y_on_sheet(vp, view, crop_bounds, box_bounds, bubble_diam_ma
             if lview is not None:
                 if not is_category_hidden_in_view(ldoc, lview, BuiltInCategory.OST_Grids):
                     min_grid_y = _scan_grid_bottom_y_in_view(
-                        ldoc, lkey, lview, ltf, m2p, p2s, crop_bounds, box_bounds, bubble_diam_map, min_grid_y
+                        ldoc, lkey, lview, ltf, proj_fn, crop_bounds, box_bounds, bubble_diam_map, min_grid_y
                     )
-            elif not host_grid_hidden:
-                # By Host View: đọc trục Grid trong Link bằng Curve + GetExtents() chiếu sang Host View
+            elif (not host_grid_hidden) or lk.get("vis_mode") in ("Custom", "Unknown"):
+                # By Host View hoặc Custom: đọc trục Grid trong Link bằng Curve + GetExtents() chiếu sang Host View
                 try:
                     link_grids = (
                         FilteredElementCollector(ldoc)
@@ -1765,8 +1990,8 @@ def get_grid_bottom_y_on_sheet(vp, view, crop_bounds, box_bounds, bubble_diam_ma
                         p_bot_l = XYZ(pt_on_line_l.X, pt_on_line_l.Y, ext.MinimumPoint.Z)
                         p_top_l = XYZ(pt_on_line_l.X, pt_on_line_l.Y, ext.MaximumPoint.Z)
 
-                        sp_bot = p2s.OfPoint(m2p.OfPoint(_transform_pt(p_bot_l, ltf)))
-                        sp_top = p2s.OfPoint(m2p.OfPoint(_transform_pt(p_top_l, ltf)))
+                        sp_bot = proj_fn(_transform_pt(p_bot_l, ltf))
+                        sp_top = proj_fn(_transform_pt(p_top_l, ltf))
 
                         gx = 0.5 * (sp_bot.X + sp_top.X)
                         if gx < c_min_x - x_tol or gx > c_max_x + x_tol:
@@ -1791,6 +2016,310 @@ def get_grid_bottom_y_on_sheet(vp, view, crop_bounds, box_bounds, bubble_diam_ma
     return min_grid_y
 
 
+def _project_elevation_to_sheet(host_view, lvl_elevation, tf_to_host, proj_fn):
+    """
+    Chiếu chính xác tuyệt đối cao độ toán học Z = lvl_elevation (trong tọa độ nội bộ của doc chứa Level)
+    sang tọa độ trên Sheet (sp, host_z). Không bao giờ bị lệch bởi chiều cao symbol của BoundingBox.
+    """
+    try:
+        origin_h = host_view.Origin
+        if tf_to_host is not None:
+            origin_l = tf_to_host.Inverse.OfPoint(origin_h)
+            p_l = XYZ(origin_l.X, origin_l.Y, float(lvl_elevation))
+            p_h = tf_to_host.OfPoint(p_l)
+        else:
+            p_h = XYZ(origin_h.X, origin_h.Y, float(lvl_elevation))
+        sp = proj_fn(p_h)
+        return sp, float(p_h.Z)
+    except Exception:
+        return None, float(lvl_elevation)
+
+
+def _normalize_level_name(name):
+    if not name:
+        return u""
+    try:
+        return u"".join(unicode(name).strip().upper().split())
+    except Exception:
+        try:
+            return u"".join(str(name).strip().upper().split())
+        except Exception:
+            return u""
+
+
+def _collect_visible_level_cands_in_view(
+    target_doc, target_view, host_view, tf_to_host, proj_fn, box_bounds, out_cands, source_tag="host"
+):
+    """
+    Thu thập danh sách ứng viên Level thấy được trong target_doc/target_view:
+      (ly_sheet, lvl_name, lvl_elev_host, is_gen_level, source_tag)
+    """
+    b_min_x, b_max_x, b_min_y, b_max_y = box_bounds
+    tol = mm_to_ft(2.5)
+    horiz_tol = mm_to_ft(1.0)
+
+    gen_lvl_id = -1
+    try:
+        if target_view.GenLevel is not None:
+            gen_lvl_id = eid_int(target_view.GenLevel.Id)
+    except Exception:
+        gen_lvl_id = -1
+
+    try:
+        levels = (
+            FilteredElementCollector(target_doc, target_view.Id)
+            .OfClass(Level)
+            .WhereElementIsNotElementType()
+            .ToElements()
+        )
+    except Exception:
+        return
+
+    for lvl in levels:
+        try:
+            if lvl.IsHidden(target_view):
+                continue
+        except Exception:
+            pass
+
+        is_gen = (gen_lvl_id > 0 and eid_int(lvl.Id) == gen_lvl_id)
+        try:
+            lname = (lvl.Name or u"").strip()
+        except Exception:
+            lname = u""
+
+        sp_exact, lelev_host = _project_elevation_to_sheet(
+            host_view, lvl.Elevation, tf_to_host, proj_fn
+        )
+
+        has_vs = False
+        for end_enum in (DatumEnds.End0, DatumEnds.End1):
+            try:
+                if lvl.GetDatumExtentTypeInView(end_enum, target_view) == DatumExtentType.ViewSpecific:
+                    has_vs = True
+            except Exception:
+                pass
+        ext_types = (
+            [DatumExtentType.ViewSpecific, DatumExtentType.Model]
+            if has_vs
+            else [DatumExtentType.Model, DatumExtentType.ViewSpecific]
+        )
+
+        curves = None
+        for ext_type in ext_types:
+            try:
+                curves = lvl.GetCurvesInView(ext_type, target_view)
+                if curves and len(curves) > 0:
+                    break
+            except Exception:
+                pass
+
+        added_from_curve = False
+        if curves:
+            for c in curves:
+                try:
+                    sp0 = proj_fn(_transform_pt(c.GetEndPoint(0), tf_to_host))
+                    sp1 = proj_fn(_transform_pt(c.GetEndPoint(1), tf_to_host))
+                    if abs(sp0.Y - sp1.Y) > horiz_tol:
+                        continue
+                    ly = 0.5 * (sp0.Y + sp1.Y)
+                    if ly < b_min_y - tol or ly > b_max_y + tol:
+                        continue
+                    if max(sp0.X, sp1.X) < b_min_x - tol or min(sp0.X, sp1.X) > b_max_x + tol:
+                        continue
+                    out_cands.append((ly, lname, lelev_host, is_gen, source_tag))
+                    added_from_curve = True
+                except Exception:
+                    pass
+
+        # Dự phòng: Level có mặt trong FilteredElementCollector(doc, view.Id) (Revit xác nhận hiển thị)
+        # nhưng GetCurvesInView trả về rỗng -> chiếu thẳng cao độ toán học lvl.Elevation
+        if not added_from_curve and sp_exact is not None:
+            if b_min_y - tol <= sp_exact.Y <= b_max_y + tol:
+                out_cands.append((sp_exact.Y, lname, lelev_host, is_gen, source_tag + "_elev"))
+
+
+def _pick_primary_level_cand(cands, crop_bounds):
+    """Chọn ứng viên Level chính (ly, name, elev, is_gen, source) nằm trong vùng Crop View."""
+    if not cands:
+        return None
+
+    c_min_y = crop_bounds[2]
+    c_max_y = crop_bounds[3]
+    tight_tol = mm_to_ft(1.5)
+
+    # Ưu tiên 1: GenLevel nằm bên trong vùng Crop View
+    gen_in_crop = [
+        cd for cd in cands
+        if cd[3] and (c_min_y - tight_tol <= cd[0] <= c_max_y + tight_tol)
+    ]
+    if gen_in_crop:
+        return min(gen_in_crop, key=lambda cd: cd[0])
+
+    # Ưu tiên 2: đường Level thấy được nằm BÊN TRONG Crop View (ưu tiên Level sàn *FL nếu có nhiều mức phụ GL/SL)
+    in_crop = [cd for cd in cands if (c_min_y - tight_tol <= cd[0] <= c_max_y + tight_tol)]
+    if in_crop:
+        fl_in_crop = [cd for cd in in_crop if u"FL" in _normalize_level_name(cd[1])]
+        if fl_in_crop:
+            return min(fl_in_crop, key=lambda cd: cd[0])
+        return min(in_crop, key=lambda cd: cd[0])
+
+    # Ưu tiên 3: đường Level *FL gần đáy Crop View nhất nếu đường Level nằm sát ngay dưới mép Crop
+    fl_all = [cd for cd in cands if u"FL" in _normalize_level_name(cd[1])]
+    if fl_all:
+        best_fl = min(fl_all, key=lambda cd: abs(cd[0] - c_min_y))
+        if abs(best_fl[0] - c_min_y) <= mm_to_ft(8.0):
+            return best_fl
+
+    # Ưu tiên 4: đường Level gần đáy Crop View nhất
+    return min(cands, key=lambda cd: abs(cd[0] - c_min_y))
+
+
+def get_visible_levels_on_sheet(vp, view, crop_bounds, box_bounds, visible_links=None):
+    """
+    Đo danh sách các đường Level thực sự hiển thị trong view (cả Host và Revit Link).
+    Trả về (primary_cand, all_cands) với mỗi cand là tuple (ly_sheet, lvl_name, lvl_elev_host, is_gen, source).
+    Phân cấp ưu tiên chặt:
+      1) Host View (nếu OST_Levels bật trong Host) & Linked View (chế độ By Linked View).
+      2) Link 3D Level (chế độ Custom hoặc By Host View — luôn dùng cao độ toán học chính xác lvl.Elevation,
+         KHÔNG bị chặn khi Host ẩn OST_Levels mà Link bật Custom!).
+    """
+    proj_fn, _, _ = get_model_to_sheet_projector(vp, view, box_bounds)
+    if proj_fn is None:
+        return None, []
+
+    cands = []
+    host_lvl_hidden = is_category_hidden_in_view(doc, view, BuiltInCategory.OST_Levels)
+
+    # 1. Level thuộc file Host (lọc chính xác các Level không bị ẩn trong view)
+    if not host_lvl_hidden:
+        _collect_visible_level_cands_in_view(
+            doc, view, view, None, proj_fn, box_bounds, cands, source_tag="host"
+        )
+
+    # 2. Level thuộc Linked View (chế độ By Linked View — biết chính xác Level hiển thị)
+    if visible_links:
+        for lk in visible_links:
+            ldoc = lk.get("doc")
+            ltf = lk.get("tf")
+            lview = lk.get("linked_view")
+            if ldoc is None or lview is None:
+                continue
+            if not is_category_hidden_in_view(ldoc, lview, BuiltInCategory.OST_Levels):
+                _collect_visible_level_cands_in_view(
+                    ldoc, lview, view, ltf, proj_fn, box_bounds, cands, source_tag="linked_view"
+                )
+
+    # 3. Link 3D Level (Custom hoặc By Host View) khi Bước 1 & 2 chưa tìm thấy Level nào
+    # Lưu ý: KHÔNG chặn bởi host_lvl_hidden vì quy trình Link phổ biến nhất là tắt Host Levels và bật Link Levels (Custom)!
+    if not cands and visible_links:
+        b_min_x, b_max_x, b_min_y, b_max_y = box_bounds
+        c_min_y, c_max_y = crop_bounds[2], crop_bounds[3]
+        tol = mm_to_ft(2.5)
+        crop_tol = mm_to_ft(2.0)
+
+        in_crop_link_cands = []
+        in_box_link_cands = []
+
+        for lk in visible_links:
+            ldoc = lk.get("doc")
+            ltf = lk.get("tf")
+            lview = lk.get("linked_view")
+            vis_mode = lk.get("vis_mode", "Unknown")
+            if ldoc is None or lview is not None:
+                continue
+            # Nếu rõ ràng là ByHostView và Host đã tắt OST_Levels thì chỉ dùng làm fallback cuối cùng
+            is_preferred_link = (not host_lvl_hidden) or (vis_mode in ("Custom", "Unknown"))
+            try:
+                link_lvls = (
+                    FilteredElementCollector(ldoc)
+                    .OfClass(Level)
+                    .WhereElementIsNotElementType()
+                    .ToElements()
+                )
+            except Exception:
+                link_lvls = []
+
+            for lvl in link_lvls:
+                try:
+                    lname = (lvl.Name or u"").strip()
+                    sp_exact, lelev_host = _project_elevation_to_sheet(
+                        view, lvl.Elevation, ltf, proj_fn
+                    )
+                    if sp_exact is None:
+                        continue
+                    ly = sp_exact.Y
+
+                    # Chỉ dùng BoundingBox để kiểm tra phạm vi X (nếu có), TUYỆT ĐỐI không dùng để lấy Y!
+                    x_ok = True
+                    try:
+                        bb_l = lvl.get_BoundingBox(None)
+                        if bb_l is not None:
+                            pts = sample_crop_box_corners(bb_l)
+                            if pts:
+                                sps = [proj_fn(_transform_pt(p, ltf)) for p in pts]
+                                if (
+                                    max(p.X for p in sps) < b_min_x - mm_to_ft(15.0)
+                                    or min(p.X for p in sps) > b_max_x + mm_to_ft(15.0)
+                                ):
+                                    x_ok = False
+                    except Exception:
+                        x_ok = True
+
+                    if not x_ok:
+                        continue
+
+                    src = "link_3d_" + str(vis_mode)
+                    cand = (ly, lname, lelev_host, False, src)
+                    if c_min_y - crop_tol <= ly <= c_max_y + crop_tol:
+                        if is_preferred_link:
+                            in_crop_link_cands.append(cand)
+                        else:
+                            in_box_link_cands.append(cand)
+                    elif b_min_y - tol <= ly <= b_max_y + tol:
+                        in_box_link_cands.append(cand)
+                except Exception:
+                    pass
+
+        if in_crop_link_cands:
+            cands.extend(in_crop_link_cands)
+        elif in_box_link_cands:
+            cands.extend(in_box_link_cands)
+
+    # 4. Fallback cuối cùng: nếu vẫn chưa tìm thấy Level nào nhưng Host có Level nằm đúng trong vùng Crop
+    # (VD trường hợp Level bị lọc lạ trong view collector nhưng thực tế vẫn vẽ theo elevation trong phòng)
+    if not cands and not host_lvl_hidden:
+        c_min_y, c_max_y = crop_bounds[2], crop_bounds[3]
+        crop_tol = mm_to_ft(1.5)
+        try:
+            all_host_lvls = (
+                FilteredElementCollector(doc)
+                .OfClass(Level)
+                .WhereElementIsNotElementType()
+                .ToElements()
+            )
+        except Exception:
+            all_host_lvls = []
+        for lvl in all_host_lvls:
+            try:
+                if lvl.IsHidden(view):
+                    continue
+                sp_exact, lelev_host = _project_elevation_to_sheet(
+                    view, lvl.Elevation, None, proj_fn
+                )
+                if sp_exact is not None and (c_min_y - crop_tol <= sp_exact.Y <= c_max_y + crop_tol):
+                    lname = (lvl.Name or u"").strip()
+                    cands.append((sp_exact.Y, lname, lelev_host, False, "host_fallback"))
+            except Exception:
+                pass
+
+    if not cands:
+        return None, []
+
+    primary = _pick_primary_level_cand(cands, crop_bounds)
+    return primary, cands
+
+
 class ViewportItem(object):
     def __init__(
         self,
@@ -1800,6 +2329,8 @@ class ViewportItem(object):
         crop_bounds,
         content_x_nolevel,
         level_right_x,
+        primary_level_cand,
+        all_level_cands,
         grid_bottom_y,
         label_size,
         has_crop,
@@ -1847,21 +2378,46 @@ class ViewportItem(object):
         self.right_from_crop = self.full_right_from_crop
         self.box_width = self.full_box_width
 
-        # Mốc dọc chuẩn: mép trên Crop View (crop_top_from_crop) và điểm đầu mút dưới Grid (grid_bottom_from_crop)
-        self.crop_top_from_crop = max(self.crop_max_y - self.crop_min_y, 0.0)
+        # Mốc dọc chuẩn: đường Level thấy được (anchor_y), mép trên Crop View & mép dưới Bubble Grid
+        self.level_cands = list(all_level_cands) if all_level_cands else []
+        self.has_level = (primary_level_cand is not None)
+        self.level_y = primary_level_cand[0] if primary_level_cand is not None else None
+        self.level_name = primary_level_cand[1] if primary_level_cand is not None else u""
+        self.level_elev = primary_level_cand[2] if primary_level_cand is not None else None
         self.has_grid = (grid_bottom_y is not None)
-        self.grid_bottom_from_crop = (
-            max(self.crop_min_y - grid_bottom_y, 0.0) if grid_bottom_y is not None else None
-        )
+        self.grid_bottom_y = grid_bottom_y
 
-        # Chiều cao Box thực để căn tên Viewport
-        trim_top = mm_to_ft(BOX_OUTLINE_TRIM_TOP_MM)
-        eff_max_y = max(self.box_max_y - trim_top, self.crop_max_y)
-        self.top_from_crop = eff_max_y - self.crop_min_y
-        self.bottom_from_crop = self.crop_min_y - self.box_min_y
+        self.set_anchor_y(self.level_y if self.level_y is not None else self.crop_min_y)
 
         self.crop_height = max(self.crop_max_y - self.crop_min_y, mm_to_ft(5.0))
         self.crop_center_y = 0.5 * (self.crop_min_y + self.crop_max_y)
+
+    def find_matching_level_y(self, ref_name, ref_elev):
+        """Tìm đường Level thấy được khớp tên hoặc khớp cao độ với Level chuẩn của view đầu hàng."""
+        if not self.level_cands:
+            return None
+        norm_ref = _normalize_level_name(ref_name)
+        if norm_ref:
+            name_matches = [cd for cd in self.level_cands if _normalize_level_name(cd[1]) == norm_ref]
+            if name_matches:
+                return min(name_matches, key=lambda cd: abs(cd[0] - self.crop_min_y))[0]
+        if ref_elev is not None:
+            elev_tol = mm_to_ft(10.0)
+            elev_matches = [cd for cd in self.level_cands if abs(cd[2] - ref_elev) <= elev_tol]
+            if elev_matches:
+                return min(elev_matches, key=lambda cd: abs(cd[0] - self.crop_min_y))[0]
+        return self.level_y
+
+    def set_anchor_y(self, anchor_y):
+        """Thiết lập mốc dọc chuẩn của view (đường Level thấy được) và cập nhật các độ lệch bất biến."""
+        self.anchor_y = anchor_y
+        self.crop_top_from_anchor = max(self.crop_max_y - self.anchor_y, 0.0)
+        self.grid_bot_from_anchor = (
+            max(self.anchor_y - self.grid_bottom_y, 0.0)
+            if self.grid_bottom_y is not None
+            else None
+        )
+        self.box_bot_from_anchor = self.anchor_y - self.box_min_y
 
     def apply_x_mode(self, ignore_levels):
         if ignore_levels:
@@ -1897,12 +2453,17 @@ def build_viewport_items(vps, allow_subtx_fallback=False, bubble_diam_map=None):
         effective_crop = crop_bounds if crop_bounds is not None else box_bounds
         content_x_nolevel = None
         level_right_x = None
+        primary_level_cand = None
+        all_level_cands = []
         grid_bottom_y = None
         if view is not None:
             content_x_nolevel = get_content_x_bounds_without_levels(
                 vp, view, effective_crop, box_bounds, visible_links
             )
             level_right_x = get_level_right_x_on_sheet(
+                vp, view, effective_crop, box_bounds, visible_links
+            )
+            primary_level_cand, all_level_cands = get_visible_levels_on_sheet(
                 vp, view, effective_crop, box_bounds, visible_links
             )
             grid_bottom_y = get_grid_bottom_y_on_sheet(
@@ -1917,6 +2478,8 @@ def build_viewport_items(vps, allow_subtx_fallback=False, bubble_diam_map=None):
                 effective_crop,
                 content_x_nolevel,
                 level_right_x,
+                primary_level_cand,
+                all_level_cands,
                 grid_bottom_y,
                 label_size,
                 crop_bounds is not None,
@@ -2208,7 +2771,12 @@ def _build_global_column_layout(rows, anchor_x, frame):
     return final_rows_x
 
 
-def compute_layout(items, frame, first_crop_left_mm=FIRST_CROP_LEFT_FROM_INNER_FRAME_MM):
+def compute_layout(
+    items,
+    frame,
+    first_crop_left_mm=FIRST_CROP_LEFT_FROM_INNER_FRAME_MM,
+    label_below_level_mm=DEFAULT_LABEL_BELOW_LEVEL_MM,
+):
     """
     Tính tọa độ đích cho từng Viewport và từng hàng:
     1. Giữ nguyên chính xác số hàng và các view trong mỗi hàng (KHÔNG BAO GIỜ tự ý xuống hàng).
@@ -2216,9 +2784,14 @@ def compute_layout(items, frame, first_crop_left_mm=FIRST_CROP_LEFT_FROM_INNER_F
     3. Tính hệ cột toàn cục trên tất cả các hàng, đặt cột cuối sao cho điểm đầu mút Level bên phải
        của view rộng nhất cột cuối chạm 0 vào draw_right, chia đều khoảng cách giữa các cột.
        Trường hợp bất đắc dĩ view nào không thể thẳng cột thì linh động xếp chạm 0 vào draw_right.
-    4. Trục Y: phân bố toàn bộ các hàng nằm trọn trong [inner_bottom, inner_top],
-       theo tỷ lệ 1/2 : 1 : 1/2 tính từ mép trên Crop View và mép dưới Bubble Grid.
+    4. Trục Y:
+       - Mọi view trên cùng một hàng được căn thẳng tuyệt đối theo đường Level thấy được
+         (lấy Level của view đầu tiên trong hàng làm chuẩn, không lệch nhau dù đáy Crop khác nhau).
+       - Phân bố các hàng trong [inner_bottom, inner_top] theo tỷ lệ 1/2 : 1 : 1/2
+         tính từ mép trên Crop View và mép dưới Bubble Grid.
+       - Đặt tên Viewport cách đường Level thấy được đúng label_below_level_mm (mm).
     Trả về: (placements_dict, placed_rows)
+      - placements_dict: {item: (target_crop_x, target_anchor_y)}
     """
     initial_rows = group_items_into_rows(items)
     if not initial_rows:
@@ -2260,30 +2833,54 @@ def compute_layout(items, frame, first_crop_left_mm=FIRST_CROP_LEFT_FROM_INNER_F
     # Bước 1: Tính hệ cột toàn cục & xử lý linh động trường hợp bất đắc dĩ (KHÔNG tự ý xuống hàng)
     final_rows_x = _build_global_column_layout(initial_rows, anchor_x, frame)
 
-    # Bước 2: Tính tọa độ Y cho mọi số hàng N theo đúng tỷ lệ:
-    # - Khoảng cách từ mép trên khung trong (inner_top) đến mép trên Crop View hàng đầu = D / 2
-    # - Khoảng cách từ điểm Grid dưới của hàng trên đến mép trên Crop View hàng dưới liền kề = D
-    # - Khoảng cách từ điểm Grid dưới của hàng cuối đến mép dưới khung trong (inner_bottom) = D / 2
-    # Suy ra: D = (inner_top - inner_bottom - sum(crop_top + grid_bot)) / N
-    label_gap_ft = mm_to_ft(LABEL_GAP_BELOW_ROW_MM)
+    # Bước 2: Đồng bộ mốc Level chuẩn cho từng hàng (lấy Level của view đầu tiên trong hàng làm chuẩn)
+    # và tính tọa độ Y theo tỷ lệ 1/2 : 1 : 1/2 từ mép trên Crop View và mép dưới Bubble Grid
+    label_below_level_ft = mm_to_ft(label_below_level_mm)
     row_metrics = []
     for r_entries in final_rows_x:
         r_items = [e[0] for e in r_entries]
-        max_crop_top = max(it.crop_top_from_crop for it in r_items)
-        max_box_bot = max(it.bottom_from_crop for it in r_items)
 
-        grid_bots = [it.grid_bottom_from_crop for it in r_items if it.has_grid]
+        # Lấy độ lệch chuẩn từ đáy Crop tới đường Level của view đầu tiên có Level trong hàng
+        ref_lvl_it = None
+        if r_items[0].has_level:
+            ref_lvl_it = r_items[0]
+        else:
+            for cand in r_items[1:]:
+                if cand.has_level:
+                    ref_lvl_it = cand
+                    break
+
+        if ref_lvl_it is not None:
+            ref_lvl_offset_from_crop = ref_lvl_it.level_y - ref_lvl_it.crop_min_y
+            ref_name = ref_lvl_it.level_name
+            ref_elev = ref_lvl_it.level_elev
+            for it in r_items:
+                if it is ref_lvl_it:
+                    it.set_anchor_y(ref_lvl_it.level_y)
+                elif it.has_level:
+                    matched_y = it.find_matching_level_y(ref_name, ref_elev)
+                    it.set_anchor_y(matched_y if matched_y is not None else it.level_y)
+                else:
+                    it.set_anchor_y(it.crop_min_y + ref_lvl_offset_from_crop)
+        else:
+            for it in r_items:
+                it.set_anchor_y(it.crop_min_y)
+
+        max_crop_top = max(it.crop_top_from_anchor for it in r_items)
+        max_box_bot = max(it.box_bot_from_anchor for it in r_items)
+
+        grid_bots = [it.grid_bot_from_anchor for it in r_items if it.has_grid and it.grid_bot_from_anchor is not None]
         if grid_bots:
             max_grid_bot = max(grid_bots)
         else:
-            # Fallback nếu cả hàng không đo được Grid trực tiếp: lấy mép dưới thực tế của BoxOutline (đã trừ padding)
             max_grid_bot = max(max_box_bot - mm_to_ft(BOX_OUTLINE_TRIM_BOT_MM), 0.0)
 
         row_metrics.append({
             "entries": r_entries,
+            "ref_name": ref_lvl_it.level_name if ref_lvl_it is not None else u"",
+            "ref_elev": ref_lvl_it.level_elev if ref_lvl_it is not None else None,
             "max_crop_top": max_crop_top,
             "max_grid_bot": max_grid_bot,
-            "max_box_bot": max_box_bot,
             "core_h": max_crop_top + max_grid_bot,
         })
 
@@ -2301,32 +2898,134 @@ def compute_layout(items, frame, first_crop_left_mm=FIRST_CROP_LEFT_FROM_INNER_F
     else:
         d_between_rows = mm_to_ft(PREFERRED_MAX_GAP_Y_MM)
         cur_crop_top_y = (
-            row_metrics[0]["entries"][0][0].crop_min_y + row_metrics[0]["max_crop_top"]
+            row_metrics[0]["entries"][0][0].anchor_y + row_metrics[0]["max_crop_top"]
         )
 
     placements = {}
     placed_rows = []
 
     for m in row_metrics:
-        target_row_y = cur_crop_top_y - m["max_crop_top"]
-        row_box_bottom_y = target_row_y - m["max_box_bot"]
-        label_top_y = row_box_bottom_y - label_gap_ft
+        # Tất cả các view trên hàng có cùng đường Level chuẩn = target_row_level_y
+        target_row_level_y = cur_crop_top_y - m["max_crop_top"]
+        # Tên Viewport nằm cách đường Level thấy được của hàng đúng label_below_level_mm
+        label_top_y = target_row_level_y - label_below_level_ft
 
         row_items_info = []
         for it, tx in m["entries"]:
-            placements[it] = (tx, target_row_y)
-            row_items_info.append((it, tx, target_row_y))
+            placements[it] = (tx, target_row_level_y)
+            row_items_info.append((it, tx, target_row_level_y))
 
         placed_rows.append({
             "items": row_items_info,
-            "target_y": target_row_y,
+            "target_y": target_row_level_y,
             "label_top_y": label_top_y,
+            "ref_name": m["ref_name"],
+            "ref_elev": m["ref_elev"],
         })
 
-        row_grid_bottom_y = target_row_y - m["max_grid_bot"]
+        row_grid_bottom_y = target_row_level_y - m["max_grid_bot"]
         cur_crop_top_y = row_grid_bottom_y - d_between_rows
 
     return placements, placed_rows
+
+
+def _measure_actual_level_y_after_move(vp, view, ref_name, ref_elev):
+    """Đo lại tọa độ Y thực tế trên Sheet của đường Level chuẩn sau khi Viewport đã MoveElement."""
+    if view is None:
+        return None, None, []
+    try:
+        box_ol = vp.GetBoxOutline()
+        if not is_valid_outline(box_ol):
+            return None, None, []
+        box_bounds = (
+            box_ol.MinimumPoint.X,
+            box_ol.MaximumPoint.X,
+            box_ol.MinimumPoint.Y,
+            box_ol.MaximumPoint.Y,
+        )
+    except Exception:
+        return None, None, []
+
+    visible_links = get_visible_links_in_view(view)
+    crop_bounds = get_crop_bounds_via_transforms(vp, view, box_bounds, visible_links)
+    effective_crop = crop_bounds if crop_bounds is not None else box_bounds
+    primary, all_cands = get_visible_levels_on_sheet(
+        vp, view, effective_crop, box_bounds, visible_links
+    )
+    if not all_cands:
+        return None, primary, []
+
+    c_min_y = effective_crop[2]
+    norm_ref = _normalize_level_name(ref_name)
+    if norm_ref:
+        name_matches = [cd for cd in all_cands if _normalize_level_name(cd[1]) == norm_ref]
+        if name_matches:
+            chosen = min(name_matches, key=lambda cd: abs(cd[0] - c_min_y))
+            return chosen[0], chosen, all_cands
+    if ref_elev is not None:
+        elev_tol = mm_to_ft(10.0)
+        elev_matches = [cd for cd in all_cands if abs(cd[2] - ref_elev) <= elev_tol]
+        if elev_matches:
+            chosen = min(elev_matches, key=lambda cd: abs(cd[0] - c_min_y))
+            return chosen[0], chosen, all_cands
+    if primary is not None:
+        return primary[0], primary, all_cands
+    return None, None, all_cands
+
+
+def verify_and_snap_row_levels(placed_rows, label_below_level_mm):
+    """
+    Hậu kiểm & khóa khớp tuyệt đối 100% đường Level giữa các Viewport trên cùng 1 hàng sau MoveElement:
+    - Đo lại tọa độ Y thực tế trên Sheet của Level từng view sau doc.Regenerate().
+    - Nếu bất kỳ view nào còn lệch > MOVE_EPSILON_FT so với đường Level thực tế của view đầu hàng ->
+      MoveElement bù trực tiếp đúng sai số để các đường Level trùng khít 0.00 mm.
+    - Cập nhật lại label_top_y theo đúng tọa độ Level thực tế của hàng.
+    Trả về any_moved (bool).
+    """
+    any_moved = False
+    label_below_ft = mm_to_ft(label_below_level_mm)
+
+    for row_info in placed_rows:
+        ref_name = row_info.get("ref_name", u"")
+        ref_elev = row_info.get("ref_elev", None)
+        row_ref_actual_y = None
+        measured = []
+
+        for it, tx, ty in row_info["items"]:
+            act_y, _, _ = _measure_actual_level_y_after_move(
+                it.vp, it.view, ref_name, ref_elev
+            )
+            if row_ref_actual_y is None and act_y is not None:
+                row_ref_actual_y = act_y
+            measured.append((it, act_y))
+
+        if row_ref_actual_y is None:
+            row_ref_actual_y = row_info["target_y"]
+
+        # Khóa mọi view trong hàng trùng tuyệt đối với row_ref_actual_y của view chuẩn
+        for it, act_y in measured:
+            if act_y is None:
+                continue
+            snap_dy = row_ref_actual_y - act_y
+            if abs(snap_dy) > MOVE_EPSILON_FT:
+                vp = it.vp
+                was_pinned = vp.Pinned
+                try:
+                    if was_pinned:
+                        vp.Pinned = False
+                    ElementTransformUtils.MoveElement(doc, vp.Id, XYZ(0.0, snap_dy, 0.0))
+                    any_moved = True
+                finally:
+                    if was_pinned:
+                        try:
+                            vp.Pinned = True
+                        except Exception:
+                            pass
+
+        row_info["target_y"] = row_ref_actual_y
+        row_info["label_top_y"] = row_ref_actual_y - label_below_ft
+
+    return any_moved
 
 
 # ==============================================================================
@@ -2402,13 +3101,21 @@ def run():
         getattr(config, CONFIG_FIRST_LEFT_MM_KEY, FIRST_CROP_LEFT_FROM_INNER_FRAME_MM),
         FIRST_CROP_LEFT_FROM_INNER_FRAME_MM,
     )
+    saved_label_mm = parse_config_float(
+        getattr(config, CONFIG_LABEL_BELOW_LEVEL_MM_KEY, DEFAULT_LABEL_BELOW_LEVEL_MM),
+        DEFAULT_LABEL_BELOW_LEVEL_MM,
+    )
 
-    win = LayoutLeftOffsetWindow(default_mm=saved_offset_mm)
+    win = LayoutOptionWindow(
+        default_left_mm=saved_offset_mm,
+        default_label_mm=saved_label_mm,
+    )
     win.ShowDialog()
-    if not win.confirmed or win.offset_mm is None:
+    if not win.confirmed or win.offset_mm is None or win.label_below_level_mm is None:
         return
 
     setattr(config, CONFIG_FIRST_LEFT_MM_KEY, win.offset_mm)
+    setattr(config, CONFIG_LABEL_BELOW_LEVEL_MM_KEY, win.label_below_level_mm)
     script.save_config()
 
     frame = get_sheet_inner_frame(active_view)
@@ -2421,12 +3128,15 @@ def run():
             vps, allow_subtx_fallback=True, bubble_diam_map=bubble_diam_map
         )
         placements, placed_rows = compute_layout(
-            items, frame, first_crop_left_mm=win.offset_mm
+            items,
+            frame,
+            first_crop_left_mm=win.offset_mm,
+            label_below_level_mm=win.label_below_level_mm,
         )
 
         for item, (target_x, target_y) in placements.items():
             dx = target_x - item.crop_min_x
-            dy = target_y - item.crop_min_y
+            dy = target_y - item.anchor_y
             if abs(dx) <= MOVE_EPSILON_FT and abs(dy) <= MOVE_EPSILON_FT:
                 continue
 
@@ -2443,8 +3153,10 @@ def run():
                     except Exception:
                         pass
 
-        # Cập nhật hình học sau khi MoveElement để đọc chính xác GetLabelOutline hiện tại
+        # Cập nhật hình học sau khi MoveElement để hậu kiểm & khóa khớp tuyệt đối 100% đường Level cùng hàng
         doc.Regenerate()
+        if verify_and_snap_row_levels(placed_rows, win.label_below_level_mm):
+            doc.Regenerate()
         align_viewport_labels(placed_rows)
 
         t.Commit()
