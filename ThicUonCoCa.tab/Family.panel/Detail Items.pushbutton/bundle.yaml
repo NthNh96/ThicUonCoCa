@@ -1,7 +1,7 @@
 title: "Detail\nItems"
 tooltip: >-
-  Tạo mới hoặc cập nhật Family Detail Item từ Detail Line, Filled Region và Masking Region trên view hiện hành (giữ nguyên đối tượng gốc).
-  - Tự động tìm file Template Detail Item (.rft) trên máy theo ngôn ngữ Revit.
-  - Giữ nguyên Line Style (màu, độ dày nét, Line Pattern), FilledRegionType (Pattern, màu, nền) và nét viền từng cạnh (kể cả Invisible Lines).
-  - Hỗ trợ chọn sẵn (Pre-selection), Thay thế/Thêm vào và xử lý chính xác Family bị xoay hoặc Mirror/Flip trên Revit 2024.3.6.
+  Tạo mới hoặc cập nhật Family Detail Item từ Detail Line, Filled Region, Masking Region và các Family Detail Item khác (giữ nguyên đối tượng gốc).
+  - Hỗ trợ tất cả các View 2D (Plan, Section, Elevation, Detail, Drafting, Legend, Sheet) và View 3D.
+  - Lồng nguyên khối các Family Detail Item khác làm Nested Family đúng vị trí, góc xoay, Mirror/Flip và tham số.
+  - Tự động tìm Template (.rft), đồng bộ Line Style / FilledRegionType / Invisible Lines và gộp gọn thành 1 mục Undo duy nhất trên Revit 2024.3.6.
 context: doc-project

@@ -2,7 +2,7 @@
 from __future__ import unicode_literals
 
 __title__ = "Detail\nItems"
-__doc__ = "Tạo mới hoặc cập nhật Detail Item Family từ Detail Line, Filled Region và Masking Region trên view hiện hành."
+__doc__ = "Tạo mới hoặc cập nhật Detail Item Family từ Detail Line, Filled/Masking Region và Detail Item khác trên mọi View 2D & 3D."
 
 import os
 import re
@@ -36,18 +36,33 @@ CONFIG_PATH = os.path.join(
 
 INVALID_NAME_CHARS_RE = re.compile(r'[\\/:*?"<>|{}\[\];~`]')
 
-SUPPORTED_VIEW_TYPES = (
-    DB.ViewType.FloorPlan,
-    DB.ViewType.CeilingPlan,
-    DB.ViewType.AreaPlan,
-    DB.ViewType.EngineeringPlan,
-    DB.ViewType.DraftingView,
-    DB.ViewType.Detail,
-    DB.ViewType.Section,
-    DB.ViewType.Elevation,
-    DB.ViewType.Legend,
-    DB.ViewType.DrawingSheet,
+UNSUPPORTED_VIEW_TYPE_NAMES = (
+    "Schedule",
+    "ColumnSchedule",
+    "PanelSchedule",
+    "Report",
+    "CostReport",
+    "LoadsReport",
+    "PresureLossReport",
+    "ProjectBrowser",
+    "SystemBrowser",
+    "Rendering",
+    "Walkthrough",
+    "Internal",
+    "Undefined",
 )
+
+UNSUPPORTED_VIEW_TYPES = tuple(
+    getattr(DB.ViewType, name)
+    for name in UNSUPPORTED_VIEW_TYPE_NAMES
+    if hasattr(DB.ViewType, name)
+)
+
+
+def is_supported_view(view):
+    if not is_valid_elem(view) or view.IsTemplate:
+        return False
+    return view.ViewType not in UNSUPPORTED_VIEW_TYPES
 
 
 def load_config():
@@ -210,9 +225,31 @@ def resolve_template_path(cfg, force_pick=False):
     return ""
 
 
+def is_detail_item_instance(elem):
+    if isinstance(elem, DB.FamilyInstance) and elem.Category is not None:
+        try:
+            return (
+                elem.Category.BuiltInCategory
+                == DB.BuiltInCategory.OST_DetailComponents
+            )
+        except Exception:
+            return False
+    return False
+
+
+def is_selectable_source_element(elem):
+    if not is_valid_elem(elem):
+        return False
+    if isinstance(elem, (DB.DetailCurve, DB.FilledRegion)):
+        return True
+    if is_detail_item_instance(elem):
+        return True
+    return False
+
+
 class DetailElementFilter(UI.Selection.ISelectionFilter):
     def AllowElement(self, elem):
-        return isinstance(elem, (DB.DetailCurve, DB.FilledRegion))
+        return is_selectable_source_element(elem)
 
     def AllowReference(self, reference, position):
         return False
@@ -220,12 +257,7 @@ class DetailElementFilter(UI.Selection.ISelectionFilter):
 
 class DetailItemInstanceFilter(UI.Selection.ISelectionFilter):
     def AllowElement(self, elem):
-        if isinstance(elem, DB.FamilyInstance) and elem.Category is not None:
-            return (
-                elem.Category.BuiltInCategory
-                == DB.BuiltInCategory.OST_DetailComponents
-            )
-        return False
+        return is_detail_item_instance(elem)
 
     def AllowReference(self, reference, position):
         return False
@@ -249,8 +281,50 @@ class IgnoreFailuresPreprocessor(DB.IFailuresPreprocessor):
         return DB.FailureProcessingResult.Continue
 
 
+class UseDestinationTypesHandler(DB.IDuplicateTypeNamesHandler):
+    def OnDuplicateTypeNamesFound(self, args):
+        return DB.DuplicateTypeAction.UseDestinationTypes
+
+
 def is_valid_elem(el):
     return el is not None and getattr(el, "IsValidObject", True)
+
+
+def get_elem_name(el):
+    """Đọc tên Element/ElementType an toàn trên IronPython (tránh lỗi ElementType.Name write-only)."""
+    if not is_valid_elem(el):
+        return ""
+    try:
+        val = DB.Element.Name.GetValue(el)
+        if val:
+            return val
+    except Exception:
+        pass
+    try:
+        val = DB.Element.Name.__get__(el)
+        if val:
+            return val
+    except Exception:
+        pass
+    for bip in (
+        DB.BuiltInParameter.ALL_MODEL_TYPE_NAME,
+        DB.BuiltInParameter.SYMBOL_NAME_PARAM,
+    ):
+        try:
+            p = el.get_Parameter(bip)
+            if p is not None:
+                val = p.AsString()
+                if val:
+                    return val
+        except Exception:
+            pass
+    try:
+        val = el.Name
+        if val:
+            return val
+    except Exception:
+        pass
+    return ""
 
 
 def get_solid_fill_pattern_id(target_doc):
@@ -291,7 +365,7 @@ def set_green_override(view, elem_ids):
             if not is_valid_elem(el):
                 continue
             old_overrides.append((eid, view.GetElementOverrides(eid)))
-            if isinstance(el, DB.FilledRegion):
+            if isinstance(el, (DB.FilledRegion, DB.FamilyInstance)):
                 view.SetElementOverrides(eid, ogs_region)
             else:
                 view.SetElementOverrides(eid, ogs_line)
@@ -320,13 +394,14 @@ def restore_overrides(view, old_overrides):
             t.RollBack()
 
 
-def ensure_view_workplane(view):
+def ensure_view_workplane(view, elem_ids=None):
     if not is_valid_elem(view):
         return
     if view.ViewType not in (
         DB.ViewType.Section,
         DB.ViewType.Elevation,
         DB.ViewType.Detail,
+        DB.ViewType.ThreeD,
     ):
         return
     try:
@@ -338,15 +413,25 @@ def ensure_view_workplane(view):
     t = DB.Transaction(doc, "Set Active View Work Plane")
     t.Start()
     try:
-        plane = DB.Plane.CreateByNormalAndOrigin(
-            view.ViewDirection, view.Origin
-        )
-        sp = DB.SketchPlane.Create(doc, plane)
-        view.SketchPlane = sp
+        if view.ViewType == DB.ViewType.ThreeD:
+            plane = DB.Plane.CreateByNormalAndOrigin(
+                DB.XYZ.BasisZ, DB.XYZ.Zero
+            )
+            view.SketchPlane = DB.SketchPlane.Create(doc, plane)
+        else:
+            plane = DB.Plane.CreateByNormalAndOrigin(
+                view.ViewDirection, view.Origin
+            )
+            view.SketchPlane = DB.SketchPlane.Create(doc, plane)
         t.Commit()
     except Exception:
         if t.HasStarted():
             t.RollBack()
+
+
+def compute_projection_axes(view, elem_ids=None):
+    """Xác định cặp trục (x_axis, y_axis) để chiếu đối tượng sang mặt phẳng XY của Family."""
+    return view.RightDirection, view.UpDirection
 
 
 def sanitize_subcategory_name(name):
@@ -669,32 +754,88 @@ def copy_fill_pattern_to_family(fam_doc, proj_pat_id):
         return DB.ElementId.InvalidElementId
 
 
+def copy_filled_region_type_from_project(fam_doc, proj_fr_type):
+    """Sao chép trực tiếp FilledRegionType từ Project sang Family (dùng khi Family chưa có type)."""
+    if not is_valid_elem(proj_fr_type):
+        return DB.ElementId.InvalidElementId
+
+    st = DB.SubTransaction(fam_doc)
+    st.Start()
+    try:
+        ids = List[DB.ElementId]()
+        ids.Add(proj_fr_type.Id)
+        cp_opts = DB.CopyPasteOptions()
+        cp_opts.SetDuplicateTypeNamesHandler(UseDestinationTypesHandler())
+        copied_ids = DB.ElementTransformUtils.CopyElements(
+            doc, ids, fam_doc, DB.Transform.Identity, cp_opts
+        )
+        if copied_ids and copied_ids.Count > 0:
+            new_id = list(copied_ids)[0]
+            el = fam_doc.GetElement(new_id)
+            if is_valid_elem(el) and isinstance(el, DB.FilledRegionType):
+                st.Commit()
+                return el.Id
+        st.RollBack()
+    except Exception:
+        if st.HasStarted():
+            st.RollBack()
+
+    # Kiểm tra lại theo tên phòng trường hợp CopyElements đã map sang type đích
+    proj_type_name = get_elem_name(proj_fr_type)
+    if proj_type_name:
+        try:
+            for ft in (
+                DB.FilteredElementCollector(fam_doc)
+                .OfClass(DB.FilledRegionType)
+                .ToElements()
+            ):
+                if is_valid_elem(ft) and get_elem_name(ft) == proj_type_name:
+                    return ft.Id
+        except Exception:
+            pass
+
+    return DB.ElementId.InvalidElementId
+
+
 def get_or_create_filled_region_type_id(fam_doc, proj_fr_type, fr_type_cache):
     if not is_valid_elem(proj_fr_type):
         return DB.ElementId.InvalidElementId
 
-    type_name = proj_fr_type.Name
+    type_name = get_elem_name(proj_fr_type) or "FilledRegion_{}".format(
+        proj_fr_type.Id.Value
+    )
     if type_name in fr_type_cache:
         return fr_type_cache[type_name]
 
-    existing_types = (
+    existing_types = list(
         DB.FilteredElementCollector(fam_doc)
         .OfClass(DB.FilledRegionType)
         .ToElements()
     )
-    if not existing_types:
-        return DB.ElementId.InvalidElementId
 
     target_type = None
     for ft in existing_types:
-        if is_valid_elem(ft) and ft.Name == type_name:
+        if is_valid_elem(ft) and get_elem_name(ft) == type_name:
             target_type = ft
             break
 
+    # Ưu tiên 1: Copy trực tiếp FilledRegionType từ Project (hoạt động cả khi Family không có sẵn FilledRegionType nào)
     if target_type is None:
+        copied_id = copy_filled_region_type_from_project(fam_doc, proj_fr_type)
+        if copied_id != DB.ElementId.InvalidElementId:
+            target_type = fam_doc.GetElement(copied_id)
+
+    # Ưu tiên 2: Duplicate từ FilledRegionType có sẵn trong Family
+    if target_type is None and existing_types:
+        safe_type_name = sanitize_subcategory_name(type_name) or "Filled_Region_Auto"
+        st_dup = DB.SubTransaction(fam_doc)
+        st_dup.Start()
         try:
-            target_type = existing_types[0].Duplicate(type_name)
+            target_type = existing_types[0].Duplicate(safe_type_name)
+            st_dup.Commit()
         except Exception:
+            if st_dup.HasStarted():
+                st_dup.RollBack()
             target_type = existing_types[0]
 
     if not is_valid_elem(target_type):
@@ -744,6 +885,11 @@ def get_or_create_filled_region_type_id(fam_doc, proj_fr_type, fr_type_cache):
     except Exception:
         pass
 
+    try:
+        fam_doc.Regenerate()
+    except Exception:
+        pass
+
     fr_type_cache[type_name] = target_type.Id
     return target_type.Id
 
@@ -753,25 +899,44 @@ def get_or_create_masking_fallback_type_id(fam_doc, fr_type_cache):
     if cache_key in fr_type_cache:
         return fr_type_cache[cache_key]
 
-    existing_types = (
+    existing_types = list(
         DB.FilteredElementCollector(fam_doc)
         .OfClass(DB.FilledRegionType)
         .ToElements()
     )
+    if not existing_types:
+        # Thử copy 1 FilledRegionType bất kỳ từ Project để làm gốc Duplicate
+        proj_any = (
+            DB.FilteredElementCollector(doc)
+            .OfClass(DB.FilledRegionType)
+            .FirstElement()
+        )
+        if is_valid_elem(proj_any):
+            cid = copy_filled_region_type_from_project(fam_doc, proj_any)
+            if cid != DB.ElementId.InvalidElementId:
+                el = fam_doc.GetElement(cid)
+                if is_valid_elem(el):
+                    existing_types = [el]
+
     if not existing_types:
         return DB.ElementId.InvalidElementId
 
     mask_name = "Masking_Region_Auto"
     target_type = None
     for ft in existing_types:
-        if is_valid_elem(ft) and ft.Name == mask_name:
+        if is_valid_elem(ft) and get_elem_name(ft) == mask_name:
             target_type = ft
             break
 
     if target_type is None:
+        st_dup = DB.SubTransaction(fam_doc)
+        st_dup.Start()
         try:
             target_type = existing_types[0].Duplicate(mask_name)
+            st_dup.Commit()
         except Exception:
+            if st_dup.HasStarted():
+                st_dup.RollBack()
             target_type = existing_types[0]
 
     if not is_valid_elem(target_type):
@@ -790,8 +955,194 @@ def get_or_create_masking_fallback_type_id(fam_doc, fr_type_cache):
     except Exception:
         pass
 
+    try:
+        fam_doc.Regenerate()
+    except Exception:
+        pass
+
     fr_type_cache[cache_key] = target_type.Id
     return target_type.Id
+
+
+def get_or_create_family_xy_sketch_plane(fam_doc, ref_view):
+    try:
+        sp = ref_view.SketchPlane
+        if is_valid_elem(sp):
+            n = sp.GetPlane().Normal
+            if abs(abs(n.Z) - 1.0) < 1e-6:
+                return sp
+    except Exception:
+        pass
+
+    for sp in (
+        DB.FilteredElementCollector(fam_doc)
+        .OfClass(DB.SketchPlane)
+        .ToElements()
+    ):
+        if not is_valid_elem(sp):
+            continue
+        try:
+            p = sp.GetPlane()
+            if abs(p.Origin.Z) < 1e-6 and abs(abs(p.Normal.Z) - 1.0) < 1e-6:
+                return sp
+        except Exception:
+            continue
+
+    plane = DB.Plane.CreateByNormalAndOrigin(DB.XYZ.BasisZ, DB.XYZ.Zero)
+    return DB.SketchPlane.Create(fam_doc, plane)
+
+
+def ensure_family_has_filled_region_type(fam_doc, ref_view, region_payloads):
+    """Đảm bảo fam_doc có ít nhất 1 FilledRegionType (mồi qua CopyElements View-to-View nếu Family trống)."""
+    need_fr = any(not rp["is_masking"] for rp in region_payloads)
+    if not need_fr:
+        return
+
+    existing_first = (
+        DB.FilteredElementCollector(fam_doc)
+        .OfClass(DB.FilledRegionType)
+        .FirstElement()
+    )
+    if is_valid_elem(existing_first):
+        return
+
+    sample_rp = None
+    for rp in region_payloads:
+        if not rp["is_masking"]:
+            sample_rp = rp
+            break
+    if sample_rp is None:
+        return
+
+    cp_opts = DB.CopyPasteOptions()
+    cp_opts.SetDuplicateTypeNamesHandler(UseDestinationTypesHandler())
+
+    # Cách 1: Copy trực tiếp FilledRegion gốc từ active_view sang ref_view (nếu 2 view song song)
+    sample_reg_id = sample_rp.get("region_id", DB.ElementId.InvalidElementId)
+    if (
+        sample_reg_id != DB.ElementId.InvalidElementId
+        and is_valid_elem(active_view)
+    ):
+        t_boot1 = DB.Transaction(fam_doc, "Bootstrap FilledRegionType Direct")
+        t_boot1.Start()
+        try:
+            src_ids = List[DB.ElementId]()
+            src_ids.Add(sample_reg_id)
+            copied_ids = DB.ElementTransformUtils.CopyElements(
+                active_view, src_ids, ref_view, DB.Transform.Identity, cp_opts
+            )
+            if copied_ids and copied_ids.Count > 0:
+                for cid in copied_ids:
+                    cel = fam_doc.GetElement(cid)
+                    if is_valid_elem(cel) and isinstance(cel, DB.FilledRegion):
+                        fam_doc.Delete(cid)
+                t_boot1.Commit()
+                if is_valid_elem(
+                    DB.FilteredElementCollector(fam_doc)
+                    .OfClass(DB.FilledRegionType)
+                    .FirstElement()
+                ):
+                    return
+            else:
+                t_boot1.RollBack()
+        except Exception:
+            if t_boot1.HasStarted():
+                t_boot1.RollBack()
+
+    # Cách 2: Khi active_view là Section/Elevation (không song song Ref. Level),
+    # tạo tạm 1 FilledRegion mồi trên DraftingView tạm của Project, copy sang Family rồi RollBack Project.
+    sample_type_id = sample_rp.get("type_id", DB.ElementId.InvalidElementId)
+    if sample_type_id == DB.ElementId.InvalidElementId or doc.IsModifiable:
+        return
+
+    t_doc_tmp = DB.Transaction(doc, "Temp Bootstrap FilledRegion")
+    t_doc_tmp.Start()
+    try:
+        temp_view = None
+        for v in DB.FilteredElementCollector(doc).OfClass(DB.ViewDrafting).ToElements():
+            if is_valid_elem(v) and not v.IsTemplate:
+                temp_view = v
+                break
+
+        if temp_view is None:
+            for vft in (
+                DB.FilteredElementCollector(doc)
+                .OfClass(DB.ViewFamilyType)
+                .ToElements()
+            ):
+                if (
+                    is_valid_elem(vft)
+                    and vft.ViewFamily == DB.ViewFamily.Drafting
+                ):
+                    temp_view = DB.ViewDrafting.Create(doc, vft.Id)
+                    break
+
+        if temp_view is None:
+            for vp in (
+                DB.FilteredElementCollector(doc)
+                .OfClass(DB.ViewPlan)
+                .ToElements()
+            ):
+                if (
+                    is_valid_elem(vp)
+                    and not vp.IsTemplate
+                    and vp.ViewType
+                    in (DB.ViewType.FloorPlan, DB.ViewType.CeilingPlan)
+                ):
+                    temp_view = vp
+                    break
+
+        if is_valid_elem(temp_view):
+            p0 = DB.XYZ(0.0, 0.0, 0.0)
+            p1 = DB.XYZ(1.0, 0.0, 0.0)
+            p2 = DB.XYZ(1.0, 1.0, 0.0)
+            p3 = DB.XYZ(0.0, 1.0, 0.0)
+            sq_loop = DB.CurveLoop()
+            sq_loop.Append(DB.Line.CreateBound(p0, p1))
+            sq_loop.Append(DB.Line.CreateBound(p1, p2))
+            sq_loop.Append(DB.Line.CreateBound(p2, p3))
+            sq_loop.Append(DB.Line.CreateBound(p3, p0))
+            sq_loops = List[DB.CurveLoop]()
+            sq_loops.Add(sq_loop)
+
+            temp_fr = DB.FilledRegion.Create(
+                doc, sample_type_id, temp_view.Id, sq_loops
+            )
+            doc.Regenerate()
+
+            if is_valid_elem(temp_fr):
+                t_boot2 = DB.Transaction(
+                    fam_doc, "Bootstrap FilledRegionType From Temp"
+                )
+                t_boot2.Start()
+                try:
+                    src_ids = List[DB.ElementId]()
+                    src_ids.Add(temp_fr.Id)
+                    copied_ids = DB.ElementTransformUtils.CopyElements(
+                        temp_view,
+                        src_ids,
+                        ref_view,
+                        DB.Transform.Identity,
+                        cp_opts,
+                    )
+                    if copied_ids and copied_ids.Count > 0:
+                        for cid in copied_ids:
+                            cel = fam_doc.GetElement(cid)
+                            if is_valid_elem(cel) and isinstance(
+                                cel, DB.FilledRegion
+                            ):
+                                fam_doc.Delete(cid)
+                        t_boot2.Commit()
+                    else:
+                        t_boot2.RollBack()
+                except Exception:
+                    if t_boot2.HasStarted():
+                        t_boot2.RollBack()
+    except Exception:
+        pass
+    finally:
+        if t_doc_tmp.HasStarted():
+            t_doc_tmp.RollBack()
 
 
 def get_family_ref_view(fam_doc):
@@ -986,6 +1337,61 @@ def flatten_curve_to_family_xy(curve, inv_tr, short_tol, split_closed=False):
     return result
 
 
+def _try_build_curve_loop(curves, short_tol):
+    if not curves:
+        return None
+    for flip_first in (False, True):
+        first_c = curves[0]
+        if flip_first:
+            try:
+                first_c = first_c.CreateReversed()
+            except Exception:
+                continue
+        ordered = [first_c]
+        ok = True
+        for idx in range(1, len(curves)):
+            prev_end = ordered[-1].GetEndPoint(1)
+            cur = curves[idx]
+            d0 = prev_end.DistanceTo(cur.GetEndPoint(0))
+            d1 = prev_end.DistanceTo(cur.GetEndPoint(1))
+            if d1 < d0:
+                try:
+                    cur = cur.CreateReversed()
+                except Exception:
+                    ok = False
+                    break
+            # Khép kín sai số số học cực nhỏ giữa các đoạn thẳng nối tiếp
+            if isinstance(cur, DB.Line):
+                c0 = cur.GetEndPoint(0)
+                c1 = cur.GetEndPoint(1)
+                if 0.0 < prev_end.DistanceTo(c0) < 1e-4:
+                    if prev_end.DistanceTo(c1) >= short_tol:
+                        cur = DB.Line.CreateBound(prev_end, c1)
+            ordered.append(cur)
+
+        if not ok:
+            continue
+
+        # Khép kín điểm cuối của đoạn cuối với điểm đầu của đoạn đầu nếu lệch rất nhỏ
+        if len(ordered) >= 2 and isinstance(ordered[-1], DB.Line):
+            start_pt = ordered[0].GetEndPoint(0)
+            last_s = ordered[-1].GetEndPoint(0)
+            last_e = ordered[-1].GetEndPoint(1)
+            if 0.0 < start_pt.DistanceTo(last_e) < 1e-4:
+                if last_s.DistanceTo(start_pt) >= short_tol:
+                    ordered[-1] = DB.Line.CreateBound(last_s, start_pt)
+
+        try:
+            loop = DB.CurveLoop()
+            for oc in ordered:
+                loop.Append(oc)
+            if not loop.IsOpen():
+                return loop
+        except Exception:
+            continue
+    return None
+
+
 def build_local_curve_loops(region, inv_tr, short_tol):
     proj_loops = region.GetBoundaries()
     if not proj_loops or proj_loops.Count == 0:
@@ -1003,33 +1409,8 @@ def build_local_curve_loops(region, inv_tr, short_tol):
         if not flat_curves:
             continue
 
-        ordered = [flat_curves[0]]
-        for idx in range(1, len(flat_curves)):
-            prev_end = ordered[-1].GetEndPoint(1)
-            cur = flat_curves[idx]
-            d0 = prev_end.DistanceTo(cur.GetEndPoint(0))
-            d1 = prev_end.DistanceTo(cur.GetEndPoint(1))
-            if d1 < d0:
-                try:
-                    cur = cur.CreateReversed()
-                except Exception:
-                    pass
-            ordered.append(cur)
-
-        new_loop = DB.CurveLoop()
-        try:
-            for oc in ordered:
-                new_loop.Append(oc)
-        except Exception:
-            try:
-                rev_loop = DB.CurveLoop()
-                for oc in reversed(ordered):
-                    rev_loop.Append(oc.CreateReversed())
-                new_loop = rev_loop
-            except Exception:
-                return None
-
-        if new_loop.IsOpen():
+        new_loop = _try_build_curve_loop(flat_curves, short_tol)
+        if new_loop is None:
             return None
         local_loops.Add(new_loop)
 
@@ -1107,6 +1488,11 @@ def apply_region_edge_styles_in_tx(
     if not mapped:
         return
 
+    try:
+        fam_doc.Regenerate()
+    except Exception:
+        pass
+
     new_region = fam_doc.GetElement(region_id)
     if not is_valid_elem(new_region):
         return
@@ -1122,88 +1508,104 @@ def apply_region_edge_styles_in_tx(
             if st.HasStarted():
                 st.RollBack()
 
-    # Nhiều kiểu nét khác nhau (hoặc cần chỉnh từng cạnh) -> xử lý bằng SketchEditScope sau khi Commit
+    # Nhiều kiểu nét khác nhau (hoặc cần chỉnh từng cạnh) -> xử lý sau khi Commit transaction chính
     mixed_edge_tasks.append((region_id, mapped))
 
 
 def apply_mixed_region_edge_styles_with_sketch(fam_doc, mixed_edge_tasks):
+    """Áp dụng kiểu nét từng cạnh viền trong Family Document (Revit cấm dùng SketchEditScope trên Family)."""
     if not mixed_edge_tasks:
         return
 
-    for region_id, mapped in mixed_edge_tasks:
-        region = fam_doc.GetElement(region_id)
-        if not is_valid_elem(region):
-            continue
-
-        sketch_id = DB.ElementId.InvalidElementId
-        try:
-            sk_ids = region.GetDependentElements(
-                DB.ElementClassFilter(DB.Sketch)
-            )
-            if sk_ids and sk_ids.Count > 0:
-                sketch_id = list(sk_ids)[0]
-        except Exception:
-            continue
-
-        if sketch_id == DB.ElementId.InvalidElementId:
-            continue
-
-        scope = DB.SketchEditScope(fam_doc, "Apply Region Edge Line Styles")
-        try:
-            if not scope.IsSketchEditingSupported(sketch_id):
+    t_sk = DB.Transaction(fam_doc, "Set Region Boundary Line Styles")
+    t_sk.Start()
+    try:
+        for region_id, mapped in mixed_edge_tasks:
+            region = fam_doc.GetElement(region_id)
+            if not is_valid_elem(region):
                 continue
-            scope.Start(sketch_id)
-            t_sk = DB.Transaction(fam_doc, "Set Region Boundary Line Styles")
-            t_sk.Start()
-            try:
-                sk = fam_doc.GetElement(sketch_id)
-                if is_valid_elem(sk):
-                    for eid in sk.GetAllElements():
-                        nce = fam_doc.GetElement(eid)
-                        if not is_valid_elem(nce) or not isinstance(
-                            nce, DB.CurveElement
-                        ):
-                            continue
-                        ngc = nce.GeometryCurve
-                        if ngc is None:
-                            continue
-                        nmid = ngc.Evaluate(0.5, True)
-                        nmid_2d = DB.XYZ(nmid.X, nmid.Y, 0.0)
 
-                        best_gs_id = DB.ElementId.InvalidElementId
-                        best_dist = 1e9
-                        for mid_2d, fam_gs_id in mapped:
-                            d = nmid_2d.DistanceTo(mid_2d)
-                            if d < best_dist:
-                                best_dist = d
-                                best_gs_id = fam_gs_id
-
-                        if (
-                            best_gs_id != DB.ElementId.InvalidElementId
-                            and best_dist < 1e-2
-                        ):
-                            gs_el = fam_doc.GetElement(best_gs_id)
-                            if is_valid_elem(gs_el):
-                                try:
-                                    nce.LineStyle = gs_el
-                                except Exception:
-                                    pass
-                t_sk.Commit()
-            except Exception:
-                if t_sk.HasStarted():
-                    t_sk.RollBack()
-            scope.Commit(IgnoreFailuresPreprocessor())
-        except Exception:
+            # Gom tất cả CurveElement thuộc biên của Region
+            curve_ids = []
+            seen_cids = set()
             try:
-                if scope.IsActive:
-                    scope.Cancel()
+                dep_ids = region.GetDependentElements(
+                    DB.ElementClassFilter(DB.CurveElement)
+                )
+                if dep_ids:
+                    for did in dep_ids:
+                        if did.Value not in seen_cids:
+                            seen_cids.add(did.Value)
+                            curve_ids.append(did)
             except Exception:
                 pass
-        finally:
+
             try:
-                scope.Dispose()
+                sk_ids = region.GetDependentElements(
+                    DB.ElementClassFilter(DB.Sketch)
+                )
+                if sk_ids:
+                    for sid in sk_ids:
+                        sk = fam_doc.GetElement(sid)
+                        if is_valid_elem(sk):
+                            for eid in sk.GetAllElements():
+                                if eid.Value not in seen_cids:
+                                    seen_cids.add(eid.Value)
+                                    curve_ids.append(eid)
             except Exception:
                 pass
+
+            applied_any = False
+            for cid in curve_ids:
+                nce = fam_doc.GetElement(cid)
+                if not is_valid_elem(nce) or not isinstance(
+                    nce, DB.CurveElement
+                ):
+                    continue
+                ngc = nce.GeometryCurve
+                if ngc is None:
+                    continue
+                nmid = ngc.Evaluate(0.5, True)
+                nmid_2d = DB.XYZ(nmid.X, nmid.Y, 0.0)
+
+                best_gs_id = DB.ElementId.InvalidElementId
+                best_dist = 1e9
+                for mid_2d, fam_gs_id in mapped:
+                    d = nmid_2d.DistanceTo(mid_2d)
+                    if d < best_dist:
+                        best_dist = d
+                        best_gs_id = fam_gs_id
+
+                if (
+                    best_gs_id != DB.ElementId.InvalidElementId
+                    and best_dist < 1e-2
+                ):
+                    gs_el = fam_doc.GetElement(best_gs_id)
+                    if is_valid_elem(gs_el):
+                        try:
+                            nce.LineStyle = gs_el
+                            applied_any = True
+                        except Exception:
+                            pass
+
+            # Fallback nếu không sửa trực tiếp từng cạnh được: áp kiểu nét phổ biến nhất cho cả Region
+            if not applied_any and mapped:
+                counts = {}
+                id_map = {}
+                for _mid, fam_gs_id in mapped:
+                    v = fam_gs_id.Value
+                    counts[v] = counts.get(v, 0) + 1
+                    id_map[v] = fam_gs_id
+                most_common_val = max(counts, key=lambda k: counts[k])
+                try:
+                    region.SetLineStyleId(id_map[most_common_val])
+                except Exception:
+                    pass
+
+        t_sk.Commit()
+    except Exception:
+        if t_sk.HasStarted():
+            t_sk.RollBack()
 
 
 def create_masking_region_in_family(fam_doc, ref_view, curve_loops, fr_type_cache):
@@ -1270,6 +1672,25 @@ def is_region_masking(region):
     if not is_valid_elem(region):
         return False
     try:
+        fr_type = doc.GetElement(region.GetTypeId())
+        if not is_valid_elem(fr_type) or not isinstance(
+            fr_type, DB.FilledRegionType
+        ):
+            return True
+        # Nếu FilledRegionType có Foreground hoặc Background Pattern -> chắc chắn là Filled Region
+        has_fg = (
+            fr_type.ForegroundPatternId is not None
+            and fr_type.ForegroundPatternId != DB.ElementId.InvalidElementId
+        )
+        has_bg = (
+            fr_type.BackgroundPatternId is not None
+            and fr_type.BackgroundPatternId != DB.ElementId.InvalidElementId
+        )
+        if has_fg or has_bg:
+            return False
+    except Exception:
+        pass
+    try:
         if hasattr(region, "IsMasking"):
             return bool(region.IsMasking)
     except Exception:
@@ -1279,16 +1700,42 @@ def is_region_masking(region):
             return bool(region.IsMaskingRegion)
     except Exception:
         pass
-    try:
-        fr_type = doc.GetElement(region.GetTypeId())
-        if not is_valid_elem(fr_type):
-            return True
-    except Exception:
-        pass
     return False
 
 
 def delete_existing_detail_elements(fam_doc):
+    # Bước 0: Xóa các Nested Detail Item FamilyInstance cũ
+    inst_ids = List[DB.ElementId]()
+    for fi in (
+        DB.FilteredElementCollector(fam_doc)
+        .OfClass(DB.FamilyInstance)
+        .ToElements()
+    ):
+        if not is_valid_elem(fi) or not is_detail_item_instance(fi):
+            continue
+        if fi.Pinned:
+            try:
+                fi.Pinned = False
+            except Exception:
+                pass
+        inst_ids.Add(fi.Id)
+
+    if inst_ids.Count > 0:
+        try:
+            fam_doc.Delete(inst_ids)
+        except Exception:
+            for iid in inst_ids:
+                try:
+                    el = fam_doc.GetElement(iid)
+                    if is_valid_elem(el):
+                        fam_doc.Delete(iid)
+                except Exception:
+                    pass
+        try:
+            fam_doc.Regenerate()
+        except Exception:
+            pass
+
     # Bước 1: Xóa FilledRegion / MaskingRegion trước (tự xóa luôn các curve biên của chúng)
     region_ids = List[DB.ElementId]()
     for fr in (
@@ -1351,21 +1798,275 @@ def delete_existing_detail_elements(fam_doc):
 
 
 def resolve_fresh_elements(elem_ids):
-    detail_lines = []
+    curve_elems = []
     filled_regions = []
+    detail_instances = []
     for eid in elem_ids:
         el = doc.GetElement(eid)
         if not is_valid_elem(el):
             continue
         if isinstance(el, DB.DetailCurve):
-            detail_lines.append(el)
+            curve_elems.append(el)
         elif isinstance(el, DB.FilledRegion):
             filled_regions.append(el)
-    return detail_lines, filled_regions
+        elif is_detail_item_instance(el):
+            detail_instances.append(el)
+    return curve_elems, filled_regions, detail_instances
+
+
+def extract_custom_param_values(elem):
+    """Trích xuất các tham số tùy biến (Family/Shared Parameters, Id > 0) để đồng bộ sang Family đích."""
+    values = []
+    if not is_valid_elem(elem):
+        return values
+    try:
+        for p in elem.Parameters:
+            try:
+                if p is None or p.IsReadOnly or not p.HasValue:
+                    continue
+                if p.Id.Value <= 0:
+                    continue
+                defn = p.Definition
+                if defn is None or not defn.Name:
+                    continue
+                st = p.StorageType
+                if st == DB.StorageType.Double:
+                    values.append((defn.Name, st, p.AsDouble()))
+                elif st == DB.StorageType.Integer:
+                    values.append((defn.Name, st, p.AsInteger()))
+                elif st == DB.StorageType.String:
+                    sval = p.AsString()
+                    if sval is not None:
+                        values.append((defn.Name, st, sval))
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return values
+
+
+def apply_custom_param_values(target_elem, param_values):
+    if not is_valid_elem(target_elem) or not param_values:
+        return
+    for pname, st, val in param_values:
+        try:
+            dp = target_elem.LookupParameter(pname)
+            if dp is None or dp.IsReadOnly or dp.StorageType != st:
+                continue
+            dp.Set(val)
+        except Exception:
+            continue
+
+
+def preload_nested_families(fam_doc, nested_payloads, errors):
+    """Load các Family Detail Item con từ Project vào fam_doc (chạy ngoài Transaction của fam_doc)."""
+    failed_fam_names = set()
+    if not nested_payloads:
+        return failed_fam_names
+
+    loaded_fam_ids = set()
+    for np in nested_payloads:
+        fid_val = np["src_fam_id"].Value
+        if fid_val in loaded_fam_ids:
+            continue
+        loaded_fam_ids.add(fid_val)
+
+        fam_name = np["fam_name"]
+        src_fam = doc.GetElement(np["src_fam_id"])
+        if not is_valid_elem(src_fam) or not src_fam.IsEditable:
+            # Kiểm tra xem trong fam_doc đã có sẵn chưa
+            already = False
+            for ef in DB.FilteredElementCollector(fam_doc).OfClass(DB.Family).ToElements():
+                if is_valid_elem(ef) and get_elem_name(ef) == fam_name:
+                    already = True
+                    break
+            if not already:
+                failed_fam_names.add(fam_name)
+                errors.append(
+                    "Family con '{}' không thể chỉnh sửa/nạp lồng.".format(fam_name)
+                )
+            continue
+
+        sub_doc = None
+        try:
+            sub_doc = doc.EditFamily(src_fam)
+            sub_doc.LoadFamily(fam_doc, FamilyLoadOptions())
+        except Exception as ex:
+            already = False
+            for ef in DB.FilteredElementCollector(fam_doc).OfClass(DB.Family).ToElements():
+                if is_valid_elem(ef) and get_elem_name(ef) == fam_name:
+                    already = True
+                    break
+            if not already:
+                failed_fam_names.add(fam_name)
+                errors.append(
+                    "Không thể lồng Family '{}': {}".format(fam_name, ex)
+                )
+        finally:
+            if sub_doc is not None:
+                try:
+                    sub_doc.Close(False)
+                except Exception:
+                    pass
+
+    return failed_fam_names
+
+
+def get_or_create_nested_symbol(fam_doc, np, nested_sym_cache):
+    cache_key = (np["fam_name"], np["sym_name"])
+    if cache_key in nested_sym_cache:
+        sid = nested_sym_cache[cache_key]
+        return fam_doc.GetElement(sid) if sid != DB.ElementId.InvalidElementId else None
+
+    target_fam = None
+    for f in DB.FilteredElementCollector(fam_doc).OfClass(DB.Family).ToElements():
+        if is_valid_elem(f) and get_elem_name(f) == np["fam_name"]:
+            target_fam = f
+            break
+
+    if not is_valid_elem(target_fam):
+        nested_sym_cache[cache_key] = DB.ElementId.InvalidElementId
+        return None
+
+    sym_ids = target_fam.GetFamilySymbolIds()
+    if not sym_ids or sym_ids.Count == 0:
+        nested_sym_cache[cache_key] = DB.ElementId.InvalidElementId
+        return None
+
+    first_sym = None
+    matched_sym = None
+    for sid in sym_ids:
+        s = fam_doc.GetElement(sid)
+        if not is_valid_elem(s):
+            continue
+        if first_sym is None:
+            first_sym = s
+        if get_elem_name(s) == np["sym_name"]:
+            matched_sym = s
+            break
+
+    if matched_sym is None and is_valid_elem(first_sym):
+        st_dup = DB.SubTransaction(fam_doc)
+        st_dup.Start()
+        try:
+            dup_name = sanitize_subcategory_name(np["sym_name"]) or np["sym_name"]
+            matched_sym = first_sym.Duplicate(dup_name)
+            st_dup.Commit()
+        except Exception:
+            if st_dup.HasStarted():
+                st_dup.RollBack()
+            matched_sym = first_sym
+
+    if not is_valid_elem(matched_sym):
+        nested_sym_cache[cache_key] = DB.ElementId.InvalidElementId
+        return None
+
+    apply_custom_param_values(matched_sym, np.get("type_params"))
+
+    if not matched_sym.IsActive:
+        matched_sym.Activate()
+        fam_doc.Regenerate()
+
+    nested_sym_cache[cache_key] = matched_sym.Id
+    return matched_sym
+
+
+def place_nested_detail_instance(fam_doc, ref_view, np, nested_sym, short_tol):
+    if np["is_line_based"]:
+        p0, p1 = np["line_pts"]
+        if p0.DistanceTo(p1) < short_tol:
+            return None
+        local_line = DB.Line.CreateBound(p0, p1)
+        new_inst = fam_doc.FamilyCreate.NewFamilyInstance(
+            local_line, nested_sym, ref_view
+        )
+        fam_doc.Regenerate()
+
+        target_y = np["target_y"]
+        if target_y.GetLength() > 1e-9:
+            cur_y = DB.XYZ(
+                new_inst.FacingOrientation.X,
+                new_inst.FacingOrientation.Y,
+                0.0,
+            )
+            if cur_y.DotProduct(target_y) < -1e-6:
+                if new_inst.CanFlipFacing:
+                    new_inst.flipFacing()
+                else:
+                    line_dir = (p1 - p0).Normalize()
+                    m_norm = line_dir.CrossProduct(DB.XYZ.BasisZ).Normalize()
+                    m_plane = DB.Plane.CreateByNormalAndOrigin(m_norm, p0)
+                    ids = List[DB.ElementId]()
+                    ids.Add(new_inst.Id)
+                    DB.ElementTransformUtils.MirrorElements(
+                        fam_doc, ids, m_plane, False
+                    )
+                fam_doc.Regenerate()
+    else:
+        local_pt = np["local_pt"]
+        target_x = np["target_x"]
+        target_y = np["target_y"]
+
+        new_inst = fam_doc.FamilyCreate.NewFamilyInstance(
+            local_pt, nested_sym, ref_view
+        )
+        fam_doc.Regenerate()
+
+        det_2d = target_x.X * target_y.Y - target_x.Y * target_y.X
+        if det_2d < 0.0:
+            if new_inst.CanFlipHand:
+                new_inst.flipHand()
+            elif new_inst.CanFlipFacing:
+                new_inst.flipFacing()
+            else:
+                m_plane = DB.Plane.CreateByNormalAndOrigin(
+                    DB.XYZ.BasisX, local_pt
+                )
+                ids = List[DB.ElementId]()
+                ids.Add(new_inst.Id)
+                DB.ElementTransformUtils.MirrorElements(
+                    fam_doc, ids, m_plane, False
+                )
+            fam_doc.Regenerate()
+
+        cur_x = DB.XYZ(
+            new_inst.HandOrientation.X, new_inst.HandOrientation.Y, 0.0
+        )
+        if cur_x.GetLength() > 1e-9 and target_x.GetLength() > 1e-9:
+            cx = cur_x.Normalize()
+            tx = target_x.Normalize()
+            angle = math.atan2(
+                cx.X * tx.Y - cx.Y * tx.X, cx.X * tx.X + cx.Y * tx.Y
+            )
+            if abs(angle) > 1e-7:
+                rot_axis = DB.Line.CreateBound(
+                    local_pt, local_pt + DB.XYZ.BasisZ
+                )
+                DB.ElementTransformUtils.RotateElement(
+                    fam_doc, new_inst.Id, rot_axis, angle
+                )
+                fam_doc.Regenerate()
+
+        # Bù độ lệch gốc nếu Family con có trục Flip không đi qua Origin
+        cur_tr = new_inst.GetTotalTransform()
+        cur_orig = DB.XYZ(cur_tr.Origin.X, cur_tr.Origin.Y, 0.0)
+        if cur_orig.DistanceTo(local_pt) > 1e-6:
+            DB.ElementTransformUtils.MoveElement(
+                fam_doc, new_inst.Id, local_pt - cur_orig
+            )
+            fam_doc.Regenerate()
+
+    apply_custom_param_values(new_inst, np.get("inst_params"))
+    return new_inst
 
 
 def draw_elements_in_family(
-    fam_doc, elem_ids, ref_transform, clear_existing=False
+    fam_doc,
+    elem_ids,
+    ref_transform,
+    clear_existing=False,
+    target_family_id_val=None,
+    target_family_name=None,
 ):
     ref_view = get_family_ref_view(fam_doc)
     if not is_valid_elem(ref_view):
@@ -1373,34 +2074,105 @@ def draw_elements_in_family(
             "Không tìm thấy view mặt bằng (Ref. Level) trong Family."
         )
 
-    detail_lines, filled_regions = resolve_fresh_elements(elem_ids)
+    curve_elems, filled_regions, detail_instances = resolve_fresh_elements(
+        elem_ids
+    )
 
     inv_tr = ref_transform.Inverse
     short_tol = app.ShortCurveTolerance
 
     # Trích xuất sẵn toàn bộ dữ liệu hình học & thuộc tính từ Project trước khi sửa fam_doc
     region_payloads = []
+    nested_payloads = []
     line_payloads = []
     skipped = 0
+    errors = []
 
     for region in sorted(filled_regions, key=lambda r: r.Id.Value):
         try:
             local_loops = build_local_curve_loops(region, inv_tr, short_tol)
             if local_loops is None:
                 skipped += 1
+                errors.append(
+                    "Không thể dựng CurveLoop kín cho Region (Id {}).".format(
+                        region.Id.Value
+                    )
+                )
                 continue
             region_payloads.append(
                 {
+                    "region_id": region.Id,
                     "loops": local_loops,
                     "is_masking": is_region_masking(region),
                     "type_id": region.GetTypeId(),
                     "edge_styles": extract_region_edge_styles(region, inv_tr),
                 }
             )
-        except Exception:
+        except Exception as ex:
             skipped += 1
+            errors.append("Lỗi đọc Region (Id {}): {}".format(region.Id.Value, ex))
 
-    for dl in detail_lines:
+    for inst in sorted(detail_instances, key=lambda x: x.Id.Value):
+        try:
+            sym = inst.Symbol
+            if not is_valid_elem(sym) or not is_valid_elem(sym.Family):
+                skipped += 1
+                continue
+            src_fam = sym.Family
+            src_fam_name = get_elem_name(src_fam)
+            src_sym_name = get_elem_name(sym) or src_fam_name
+
+            # Chặn tự lồng chính Family đích vào chính nó
+            if (
+                target_family_id_val is not None
+                and src_fam.Id.Value == target_family_id_val
+            ) or (
+                target_family_name
+                and src_fam_name == target_family_name
+            ):
+                skipped += 1
+                errors.append(
+                    "Bỏ qua Detail Item '{}' vì trùng với chính Family đích.".format(
+                        src_fam_name
+                    )
+                )
+                continue
+
+            src_tr = inst.GetTotalTransform()
+            rel_tr = inv_tr.Multiply(src_tr)
+            is_line_based = isinstance(inst.Location, DB.LocationCurve)
+            line_pts = None
+            if is_line_based:
+                lc = inst.Location.Curve
+                if lc is None:
+                    skipped += 1
+                    continue
+                p0 = project_point_to_xy(inv_tr, lc.GetEndPoint(0))
+                p1 = project_point_to_xy(inv_tr, lc.GetEndPoint(1))
+                if p0.DistanceTo(p1) < short_tol:
+                    skipped += 1
+                    continue
+                line_pts = (p0, p1)
+
+            nested_payloads.append(
+                {
+                    "src_fam_id": src_fam.Id,
+                    "fam_name": src_fam_name,
+                    "sym_name": src_sym_name,
+                    "is_line_based": is_line_based,
+                    "line_pts": line_pts,
+                    "local_pt": DB.XYZ(rel_tr.Origin.X, rel_tr.Origin.Y, 0.0),
+                    "target_x": DB.XYZ(rel_tr.BasisX.X, rel_tr.BasisX.Y, 0.0),
+                    "target_y": DB.XYZ(rel_tr.BasisY.X, rel_tr.BasisY.Y, 0.0),
+                    "type_params": extract_custom_param_values(sym),
+                    "inst_params": extract_custom_param_values(inst),
+                }
+            )
+        except Exception as ex:
+            skipped += 1
+            errors.append("Lỗi đọc Detail Item con: {}".format(ex))
+
+    for dl in curve_elems:
         try:
             c = dl.GeometryCurve
             if c is None:
@@ -1416,8 +2188,17 @@ def draw_elements_in_family(
                     "ls_info": extract_line_style_info(dl.LineStyle),
                 }
             )
-        except Exception:
+        except Exception as ex:
             skipped += 1
+            errors.append("Lỗi đọc Line: {}".format(ex))
+
+    # Pre-load các Family con vào fam_doc (chạy trước khi mở Transaction trên fam_doc)
+    failed_nested_fams = preload_nested_families(
+        fam_doc, nested_payloads, errors
+    )
+
+    # Mồi sẵn FilledRegionType vào Family nếu Family chưa có sẵn bất kỳ FilledRegionType nào
+    ensure_family_has_filled_region_type(fam_doc, ref_view, region_payloads)
 
     t = DB.Transaction(fam_doc, "Update Detail Elements in Family")
     t.Start()
@@ -1427,12 +2208,15 @@ def draw_elements_in_family(
 
         style_id_cache = {}
         fr_type_cache = {}
+        nested_sym_cache = {}
         mixed_edge_tasks = []
         stats = {
             "lines": 0,
             "filled_regions": 0,
             "masking_regions": 0,
+            "nested_items": 0,
             "skipped": skipped,
+            "errors": errors,
         }
 
         # 1. Tạo Filled Region & Masking Region trước
@@ -1447,6 +2231,9 @@ def draw_elements_in_family(
                         stats["masking_regions"] += 1
                     else:
                         stats["skipped"] += 1
+                        stats["errors"].append(
+                            "Không tạo được Masking Region trong Family."
+                        )
                 else:
                     proj_fr_type = doc.GetElement(rp["type_id"])
                     fam_fr_type_id = get_or_create_filled_region_type_id(
@@ -1454,7 +2241,16 @@ def draw_elements_in_family(
                     )
                     if fam_fr_type_id == DB.ElementId.InvalidElementId:
                         stats["skipped"] += 1
+                        stats["errors"].append(
+                            "Family không có sẵn FilledRegionType và không thể sao chép type '{}'.".format(
+                                get_elem_name(proj_fr_type) or "?"
+                            )
+                        )
                         continue
+
+                    created_fr = False
+                    last_fr_err = ""
+
                     st_fr = DB.SubTransaction(fam_doc)
                     st_fr.Start()
                     try:
@@ -1465,13 +2261,44 @@ def draw_elements_in_family(
                             st_fr.Commit()
                             new_reg_id = new_reg.Id
                             stats["filled_regions"] += 1
+                            created_fr = True
                         else:
                             st_fr.RollBack()
-                            stats["skipped"] += 1
-                    except Exception:
+                    except Exception as ex:
+                        last_fr_err = "{}".format(ex)
                         if st_fr.HasStarted():
                             st_fr.RollBack()
+
+                    if not created_fr:
+                        st_fr2 = DB.SubTransaction(fam_doc)
+                        st_fr2.Start()
+                        try:
+                            sp = get_or_create_family_xy_sketch_plane(
+                                fam_doc, ref_view
+                            )
+                            new_reg = DB.FilledRegion.Create(
+                                fam_doc, fam_fr_type_id, sp, rp["loops"]
+                            )
+                            if is_valid_elem(new_reg):
+                                st_fr2.Commit()
+                                new_reg_id = new_reg.Id
+                                stats["filled_regions"] += 1
+                                created_fr = True
+                            else:
+                                st_fr2.RollBack()
+                        except Exception as ex2:
+                            if not last_fr_err:
+                                last_fr_err = "{}".format(ex2)
+                            if st_fr2.HasStarted():
+                                st_fr2.RollBack()
+
+                    if not created_fr:
                         stats["skipped"] += 1
+                        stats["errors"].append(
+                            "Không tạo được Filled Region: {}".format(
+                                last_fr_err or "Lỗi không xác định"
+                            )
+                        )
 
                 if (
                     new_reg_id != DB.ElementId.InvalidElementId
@@ -1484,10 +2311,48 @@ def draw_elements_in_family(
                         style_id_cache,
                         mixed_edge_tasks,
                     )
-            except Exception:
+            except Exception as ex:
                 stats["skipped"] += 1
+                stats["errors"].append("Lỗi tạo Region: {}".format(ex))
 
-        # 2. Tạo Detail Line sau để luôn nằm phía trên Region
+        # 2. Đặt các Nested Detail Item Family con
+        for np in nested_payloads:
+            if np["fam_name"] in failed_nested_fams:
+                stats["skipped"] += 1
+                continue
+            st_ni = DB.SubTransaction(fam_doc)
+            st_ni.Start()
+            try:
+                nested_sym = get_or_create_nested_symbol(
+                    fam_doc, np, nested_sym_cache
+                )
+                if not is_valid_elem(nested_sym):
+                    st_ni.RollBack()
+                    stats["skipped"] += 1
+                    stats["errors"].append(
+                        "Không tìm thấy FamilySymbol cho Detail Item '{}'.".format(
+                            np["fam_name"]
+                        )
+                    )
+                    continue
+                placed = place_nested_detail_instance(
+                    fam_doc, ref_view, np, nested_sym, short_tol
+                )
+                if is_valid_elem(placed):
+                    st_ni.Commit()
+                    stats["nested_items"] += 1
+                else:
+                    st_ni.RollBack()
+                    stats["skipped"] += 1
+            except Exception as ex:
+                if st_ni.HasStarted():
+                    st_ni.RollBack()
+                stats["skipped"] += 1
+                stats["errors"].append(
+                    "Lỗi đặt Detail Item '{}': {}".format(np["fam_name"], ex)
+                )
+
+        # 3. Tạo Detail Line sau cùng để luôn nằm phía trên
         for lp in line_payloads:
             gs_id = get_or_create_subcategory_id(
                 fam_doc, lp["ls_info"], style_id_cache
@@ -1522,12 +2387,14 @@ def draw_elements_in_family(
 
 def format_stats_summary(stats):
     parts = []
-    if stats["lines"] > 0:
+    if stats.get("lines", 0) > 0:
         parts.append("{} Detail Line".format(stats["lines"]))
-    if stats["filled_regions"] > 0:
+    if stats.get("filled_regions", 0) > 0:
         parts.append("{} Filled Region".format(stats["filled_regions"]))
-    if stats["masking_regions"] > 0:
+    if stats.get("masking_regions", 0) > 0:
         parts.append("{} Masking Region".format(stats["masking_regions"]))
+    if stats.get("nested_items", 0) > 0:
+        parts.append("{} Detail Item".format(stats["nested_items"]))
     return ", ".join(parts) if parts else "0 đối tượng"
 
 
@@ -1578,7 +2445,7 @@ def run_create_mode(elem_ids, cfg):
     cfg["last_family_name"] = fam_name
     save_config(cfg)
 
-    ensure_view_workplane(active_view)
+    ensure_view_workplane(active_view, elem_ids)
 
     try:
         origin_xyz = uidoc.Selection.PickPoint(
@@ -1593,9 +2460,8 @@ def run_create_mode(elem_ids, cfg):
         )
         return
 
-    ref_transform = build_view_transform(
-        origin_xyz, active_view.RightDirection, active_view.UpDirection
-    )
+    x_axis, y_axis = compute_projection_axes(active_view, elem_ids)
+    ref_transform = build_view_transform(origin_xyz, x_axis, y_axis)
 
     temp_dir = tempfile.mkdtemp(prefix="pyrevit_detail_fam_")
     save_path = os.path.join(temp_dir, "{}.rfa".format(fam_name))
@@ -1609,17 +2475,19 @@ def run_create_mode(elem_ids, cfg):
             elem_ids,
             ref_transform,
             clear_existing=False,
+            target_family_name=fam_name,
         )
         total_created = (
             stats["lines"]
             + stats["filled_regions"]
             + stats["masking_regions"]
+            + stats["nested_items"]
         )
         if total_created == 0:
-            forms.alert(
-                "Không tạo được đối tượng nào hợp lệ trong Family.",
-                title="Cảnh báo",
-            )
+            err_msg = "Không tạo được đối tượng nào hợp lệ trong Family."
+            if stats.get("errors"):
+                err_msg += "\n\nChi tiết:\n- " + "\n- ".join(stats["errors"][:3])
+            forms.alert(err_msg, title="Cảnh báo")
             return
 
         save_opt = DB.SaveAsOptions()
@@ -1664,30 +2532,41 @@ def run_create_mode(elem_ids, cfg):
         forms.alert("FamilySymbol không hợp lệ.", title="Lỗi")
         return
 
-    t = DB.Transaction(doc, "Place Detail Item Family")
-    t.Start()
-    try:
-        if not symbol.IsActive:
-            symbol.Activate()
-            doc.Regenerate()
-        doc.Create.NewFamilyInstance(origin_xyz, symbol, active_view)
-        t.Commit()
-    except Exception as ex:
-        if t.HasStarted():
-            t.RollBack()
-        forms.alert("Lỗi khi đặt Family: {}".format(ex), title="Lỗi")
-        return
+    placed_on_view = False
+    if active_view.ViewType != DB.ViewType.ThreeD:
+        t = DB.Transaction(doc, "Place Detail Item Family")
+        t.Start()
+        try:
+            if not symbol.IsActive:
+                symbol.Activate()
+                doc.Regenerate()
+            doc.Create.NewFamilyInstance(origin_xyz, symbol, active_view)
+            t.Commit()
+            placed_on_view = True
+        except Exception as ex:
+            if t.HasStarted():
+                t.RollBack()
+            if active_view.ViewType != DB.ViewType.Legend:
+                forms.alert("Lỗi khi đặt Family: {}".format(ex), title="Lỗi")
+                return
 
-    uidoc.RefreshActiveView()
-    msg = (
-        "Đã tạo Family '{}' ({}) và đặt đúng vị trí!\n"
-        "(Các đối tượng gốc trong dự án được giữ nguyên.)"
-    ).format(fam_name, format_stats_summary(stats))
+    if placed_on_view:
+        msg = (
+            "Đã tạo Family '{}' ({}) và đặt đúng vị trí!\n"
+            "(Các đối tượng gốc trong dự án được giữ nguyên.)"
+        ).format(fam_name, format_stats_summary(stats))
+    else:
+        msg = (
+            "Đã tạo và nạp Family '{}' ({}) vào dự án!\n"
+            "(View hiện hành không hỗ trợ đặt trực tiếp Detail Item 2D nên Family đã được lưu trong Project Browser → Detail Items.)"
+        ).format(fam_name, format_stats_summary(stats))
     if stats["skipped"] > 0:
         msg += "\nLưu ý: Bỏ qua {} đối tượng không hợp lệ hoặc quá ngắn.".format(
             stats["skipped"]
         )
-    forms.alert(msg, title="Hoàn tất")
+        if stats.get("errors"):
+            msg += "\nChi tiết:\n- " + "\n- ".join(stats["errors"][:3])
+    return msg
 
 
 def show_option_dialog(choices, message):
@@ -1796,7 +2675,9 @@ def show_option_dialog(choices, message):
                                TextWrapping="Wrap"
                                MaxWidth="520"/>
                 </DockPanel>
-                <StackPanel x:Name="ButtonsPanel"/>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="360">
+                    <StackPanel x:Name="ButtonsPanel"/>
+                </ScrollViewer>
             </StackPanel>
         </Border>
     </Window>
@@ -1858,6 +2739,107 @@ def show_option_dialog(choices, message):
     return result[0]
 
 
+def pick_target_family_for_update(elem_ids):
+    """Chọn Family Detail Item đích để cập nhật (hỗ trợ cả click trực tiếp trên View 2D và chọn từ danh sách trên View 3D / Legend)."""
+    can_pick_on_view = active_view.ViewType not in (
+        DB.ViewType.ThreeD,
+        DB.ViewType.Legend,
+    )
+    if can_pick_on_view:
+        try:
+            fam_ref = uidoc.Selection.PickObject(
+                UI.Selection.ObjectType.Element,
+                DetailItemInstanceFilter(),
+                "Click chọn Family Detail Item trên view để cập nhật",
+            )
+        except OperationCanceledException:
+            return None, None, None
+        except Exception as ex:
+            forms.alert("Lỗi khi chọn Family: {}".format(ex), title="Lỗi")
+            return None, None, None
+
+        fam_inst = doc.GetElement(fam_ref.ElementId)
+        if not is_valid_elem(fam_inst) or fam_inst.Symbol is None:
+            return None, None, None
+
+        family = fam_inst.Symbol.Family
+        if not is_valid_elem(family) or not family.IsEditable:
+            forms.alert("Family này không thể chỉnh sửa.", title="Lỗi")
+            return None, None, None
+
+        family_name = get_elem_name(family)
+
+        if isinstance(fam_inst.Location, DB.LocationCurve):
+            proceed = forms.alert(
+                "Family '{}' là Detail Item dạng 2 điểm (Line-based).\n"
+                "Cập nhật đối tượng có thể không đồng bộ với tham số Length của Family.\n"
+                "Bạn vẫn muốn tiếp tục?".format(family_name),
+                title="Cảnh báo Line-based Family",
+                yes=True,
+                no=True,
+            )
+            if not proceed:
+                return None, None, None
+
+        ref_transform = fam_inst.GetTotalTransform()
+        if abs(ref_transform.Determinant) < 1e-9:
+            forms.alert(
+                "Hệ tọa độ của Family Instance không hợp lệ.", title="Lỗi"
+            )
+            return None, None, None
+        return family, family_name, ref_transform
+
+    # Trên View 3D hoặc Legend: chọn Family Detail Item từ danh sách trong dự án + chọn điểm gốc Origin
+    detail_fams = {}
+    for fam in DB.FilteredElementCollector(doc).OfClass(DB.Family).ToElements():
+        if not is_valid_elem(fam) or not fam.IsEditable:
+            continue
+        fcat = fam.FamilyCategory
+        if (
+            fcat is not None
+            and fcat.BuiltInCategory == DB.BuiltInCategory.OST_DetailComponents
+        ):
+            fname = get_elem_name(fam)
+            if fname:
+                detail_fams[fname] = fam
+
+    if not detail_fams:
+        forms.alert(
+            "Trong dự án chưa có Family Detail Item nào để cập nhật.",
+            title="Thông báo",
+        )
+        return None, None, None
+
+    sorted_names = sorted(detail_fams.keys())
+    picked_name = show_option_dialog(
+        sorted_names,
+        message="Chọn Family Detail Item trong dự án để cập nhật:",
+    )
+    if not picked_name:
+        return None, None, None
+
+    family = detail_fams[picked_name]
+    ensure_view_workplane(active_view, elem_ids)
+    try:
+        origin_xyz = uidoc.Selection.PickPoint(
+            "Click chọn điểm gốc (Origin) tương ứng với Family '{}'".format(
+                picked_name
+            )
+        )
+    except OperationCanceledException:
+        return None, None, None
+    except Exception as ex:
+        forms.alert(
+            "Không thể chọn điểm gốc trên view hiện hành:\n{}".format(ex),
+            title="Lỗi chọn điểm gốc",
+        )
+        return None, None, None
+
+    x_axis, y_axis = compute_projection_axes(active_view, elem_ids)
+    ref_transform = build_view_transform(origin_xyz, x_axis, y_axis)
+    return family, picked_name, ref_transform
+
+
 def run_update_mode(elem_ids, cfg):
     replace_label = "Thay thế (Xóa đối tượng cũ trong Family, ghi đè mới)"
     append_label = "Thêm vào (Giữ đối tượng cũ trong Family, thêm mới vào)"
@@ -1876,47 +2858,13 @@ def run_update_mode(elem_ids, cfg):
     cfg["update_mode"] = "replace" if clear_existing else "append"
     save_config(cfg)
 
-    try:
-        fam_ref = uidoc.Selection.PickObject(
-            UI.Selection.ObjectType.Element,
-            DetailItemInstanceFilter(),
-            "Click chọn Family Detail Item trên view để cập nhật",
-        )
-    except OperationCanceledException:
-        return
-    except Exception as ex:
-        forms.alert("Lỗi khi chọn Family: {}".format(ex), title="Lỗi")
+    family, family_name, ref_transform = pick_target_family_for_update(
+        elem_ids
+    )
+    if not is_valid_elem(family) or ref_transform is None:
         return
 
-    fam_inst = doc.GetElement(fam_ref.ElementId)
-    if not is_valid_elem(fam_inst) or fam_inst.Symbol is None:
-        return
-
-    family = fam_inst.Symbol.Family
-    if not is_valid_elem(family) or not family.IsEditable:
-        forms.alert("Family này không thể chỉnh sửa.", title="Lỗi")
-        return
-
-    family_name = family.Name
-
-    if isinstance(fam_inst.Location, DB.LocationCurve):
-        proceed = forms.alert(
-            "Family '{}' là Detail Item dạng 2 điểm (Line-based).\n"
-            "Cập nhật đối tượng có thể không đồng bộ với tham số Length của Family.\n"
-            "Bạn vẫn muốn tiếp tục?".format(family_name),
-            title="Cảnh báo Line-based Family",
-            yes=True,
-            no=True,
-        )
-        if not proceed:
-            return
-
-    ref_transform = fam_inst.GetTotalTransform()
-    if abs(ref_transform.Determinant) < 1e-9:
-        forms.alert(
-            "Hệ tọa độ của Family Instance không hợp lệ.", title="Lỗi"
-        )
-        return
+    target_fam_id_val = family.Id.Value
 
     fam_doc = doc.EditFamily(family)
     try:
@@ -1925,17 +2873,20 @@ def run_update_mode(elem_ids, cfg):
             elem_ids,
             ref_transform,
             clear_existing=clear_existing,
+            target_family_id_val=target_fam_id_val,
+            target_family_name=family_name,
         )
         total_created = (
             stats["lines"]
             + stats["filled_regions"]
             + stats["masking_regions"]
+            + stats["nested_items"]
         )
         if total_created == 0 and not clear_existing:
-            forms.alert(
-                "Không có đối tượng nào hợp lệ để thêm vào Family.",
-                title="Cảnh báo",
-            )
+            err_msg = "Không có đối tượng nào hợp lệ để thêm vào Family."
+            if stats.get("errors"):
+                err_msg += "\n\nChi tiết:\n- " + "\n- ".join(stats["errors"][:3])
+            forms.alert(err_msg, title="Cảnh báo")
             return
         fam_doc.LoadFamily(doc, FamilyLoadOptions())
     finally:
@@ -1944,7 +2895,6 @@ def run_update_mode(elem_ids, cfg):
         except Exception:
             pass
 
-    uidoc.RefreshActiveView()
     mode_text = "Thay thế (ghi đè)" if clear_existing else "Thêm vào"
     msg = (
         "Đã cập nhật {} vào Family '{}' ({}).\n"
@@ -1954,7 +2904,9 @@ def run_update_mode(elem_ids, cfg):
         msg += "\nLưu ý: Bỏ qua {} đối tượng không hợp lệ hoặc quá ngắn.".format(
             stats["skipped"]
         )
-    forms.alert(msg, title="Hoàn tất")
+        if stats.get("errors"):
+            msg += "\nChi tiết:\n- " + "\n- ".join(stats["errors"][:3])
+    return msg
 
 
 def get_selected_detail_element_ids():
@@ -1964,9 +2916,7 @@ def get_selected_detail_element_ids():
     if pre_ids and pre_ids.Count > 0:
         for eid in pre_ids:
             el = doc.GetElement(eid)
-            if is_valid_elem(el) and isinstance(
-                el, (DB.DetailCurve, DB.FilledRegion)
-            ):
+            if is_selectable_source_element(el):
                 elem_ids.append(el.Id)
         if elem_ids:
             return elem_ids
@@ -1975,7 +2925,7 @@ def get_selected_detail_element_ids():
         refs = uidoc.Selection.PickObjects(
             UI.Selection.ObjectType.Element,
             DetailElementFilter(),
-            "Quét chọn Detail Line, Filled Region hoặc Masking Region (Ctrl: thêm, Shift: bớt), sau đó bấm Finish",
+            "Quét chọn Detail Line, Filled/Masking Region hoặc Detail Item (Ctrl: thêm, Shift: bớt), sau đó bấm Finish",
         )
     except OperationCanceledException:
         return []
@@ -1984,28 +2934,31 @@ def get_selected_detail_element_ids():
 
     for r in refs:
         el = doc.GetElement(r.ElementId)
-        if is_valid_elem(el) and isinstance(
-            el, (DB.DetailCurve, DB.FilledRegion)
-        ):
+        if is_selectable_source_element(el):
             elem_ids.append(el.Id)
 
     return elem_ids
 
 
 def describe_selection(elem_ids):
-    detail_lines, filled_regions = resolve_fresh_elements(elem_ids)
-    n_lines = len(detail_lines)
+    curve_elems, filled_regions, detail_instances = resolve_fresh_elements(
+        elem_ids
+    )
+    n_dlines = len(curve_elems)
     n_mask = sum(1 for r in filled_regions if is_region_masking(r))
     n_fill = len(filled_regions) - n_mask
-    total = n_lines + n_fill + n_mask
+    n_items = len(detail_instances)
+    total = n_dlines + n_fill + n_mask + n_items
 
     parts = []
-    if n_lines > 0:
-        parts.append("{} Detail Line".format(n_lines))
+    if n_dlines > 0:
+        parts.append("{} Detail Line".format(n_dlines))
     if n_fill > 0:
         parts.append("{} Filled Region".format(n_fill))
     if n_mask > 0:
         parts.append("{} Masking Region".format(n_mask))
+    if n_items > 0:
+        parts.append("{} Detail Item".format(n_items))
 
     if len(parts) == 1:
         return parts[0]
@@ -2020,12 +2973,9 @@ def main():
         )
         return
 
-    if (
-        not is_valid_elem(active_view)
-        or active_view.ViewType not in SUPPORTED_VIEW_TYPES
-    ):
+    if not is_supported_view(active_view):
         forms.alert(
-            "View hiện hành không hỗ trợ thao tác với Detail Line / Region / Detail Item.",
+            "View hiện hành không hỗ trợ thao tác (hỗ trợ tất cả các View 2D và View 3D).",
             title="Không hỗ trợ View",
         )
         return
@@ -2035,9 +2985,14 @@ def main():
     if not elem_ids:
         return
 
-    old_overrides = set_green_override(active_view, elem_ids)
+    tg = DB.TransactionGroup(doc, "Detail Items")
+    tg.Start()
+    old_overrides = []
+    success_msg = None
 
     try:
+        old_overrides = set_green_override(active_view, elem_ids)
+
         create_label = "Tạo mới Family Detail Item (chọn điểm gốc)"
         update_label = "Cập nhật Family Detail Item có sẵn trên view"
         change_tpl_label = "Đổi file Template (.rft)..."
@@ -2067,11 +3022,11 @@ def main():
         if selected_mode == update_label:
             cfg["mode"] = "update"
             save_config(cfg)
-            run_update_mode(elem_ids, cfg)
+            success_msg = run_update_mode(elem_ids, cfg)
         else:
             cfg["mode"] = "create"
             save_config(cfg)
-            run_create_mode(elem_ids, cfg)
+            success_msg = run_create_mode(elem_ids, cfg)
     except Exception as ex:
         tb_lines = traceback.format_exc().strip().splitlines()
         detail_tb = "\n".join(tb_lines[-4:]) if tb_lines else ""
@@ -2080,8 +3035,27 @@ def main():
             title="Lỗi",
         )
     finally:
-        restore_overrides(active_view, old_overrides)
+        if success_msg:
+            restore_overrides(active_view, old_overrides)
+            try:
+                if tg.HasStarted():
+                    tg.Assimilate()
+            except Exception:
+                pass
+        else:
+            try:
+                if tg.HasStarted():
+                    tg.RollBack()
+            except Exception:
+                restore_overrides(active_view, old_overrides)
+        try:
+            tg.Dispose()
+        except Exception:
+            pass
         uidoc.RefreshActiveView()
+
+    if success_msg:
+        forms.alert(success_msg, title="Hoàn tất")
 
 
 if __name__ == "__main__":
