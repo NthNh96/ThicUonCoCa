@@ -1,0 +1,8 @@
+title: "Match Wall"
+tooltip: >-
+  Sao chép có chọn lọc các thuộc tính từ tường nguồn sang một hoặc nhiều tường đích (Revit 2024):
+  - Tùy chọn từng mục cần Match: Wall Type, Location Line, Base/Top Constraint, Base/Top Offset, Unconnected Height, Room Bounding, Cross-Section, Structural, Phase và toàn bộ Instance Parameters của Wall.
+  - Xem trước trực tiếp giá trị của tường nguồn, hỗ trợ tìm kiếm & lọc nhanh.
+  - Hỗ trợ cả 2 chế độ áp dụng: Click từng tường liên tục (như lệnh MA) hoặc Quét chọn nhiều tường cùng lúc.
+  - Tự động lưu lịch sử các mục đã tick chọn gần nhất và gộp gọn thành 1 bước Undo duy nhất.
+context: doc-project

@@ -587,6 +587,16 @@ def get_loaded_links_in_view(doc, view):
     return links
 
 
+def get_wall_sources_in_view(doc, view, include_host=True, include_links=True):
+    """Return list of (link_inst_or_None, src_doc, transform, inv_transform) for Host and loaded Links."""
+    sources = []
+    if include_host:
+        sources.append((None, doc, Transform.Identity, Transform.Identity))
+    if include_links:
+        sources.extend(get_loaded_links_in_view(doc, view))
+    return sources
+
+
 def _extract_solids(geom_elem):
     solids = []
     if geom_elem is None:
@@ -830,15 +840,16 @@ def _extract_insert_intervals_u(wall, ldoc, tf, p0_xy, tx, ty):
 # LINKED WALL REPRESENTATION
 # ============================================================================
 class LinkedWallInfo(object):
-    """Cached host-space geometry and Exterior/Interior classification for a Linked Wall."""
+    """Cached host-space geometry and Exterior/Interior classification for a Host or Linked Wall."""
 
     def __init__(self, link_inst, ldoc, tf, inv_tf, wall, geom_opt):
         self.link_inst = link_inst
+        self.is_linked = (link_inst is not None)
         self.ldoc = ldoc
         self.tf = tf
         self.inv_tf = inv_tf
         self.wall = wall
-        self.link_id_val = get_id_val(link_inst.Id)
+        self.link_id_val = get_id_val(link_inst.Id) if self.is_linked else 0
         self.wall_id_val = get_id_val(wall.Id)
         self.key = (self.link_id_val, self.wall_id_val)
 
@@ -1156,23 +1167,27 @@ def _is_demolished_wall(wall):
 
 
 def collect_visible_linked_walls(view_ctx, links, xy_bbox=None, skip_curtain=False):
-    """Collect LinkedWallInfo list for all visible walls in loaded Revit Links."""
+    """Collect LinkedWallInfo list for all visible walls in Host and/or loaded Revit Links."""
     geom_opt = Options()
     geom_opt.DetailLevel = ViewDetailLevel.Fine
     geom_opt.ComputeReferences = False
     geom_opt.IncludeNonVisibleObjects = False
 
     results = []
+    search_xy = xy_bbox if xy_bbox is not None else view_ctx.crop_xy_bbox
     for link_inst, ldoc, tf, inv_tf in links:
-        coll = FilteredElementCollector(ldoc).OfClass(Wall).WhereElementIsNotElementType()
-        search_xy = xy_bbox if xy_bbox is not None else view_ctx.crop_xy_bbox
-        if search_xy is not None:
-            ol = _make_link_outline(inv_tf, search_xy, view_ctx.z_min_filter - 2.0, view_ctx.z_max_filter + 2.0)
-            if ol is not None:
-                try:
-                    coll = coll.WherePasses(BoundingBoxIntersectsFilter(ol))
-                except Exception:
-                    pass
+        is_host = (link_inst is None)
+        if is_host:
+            coll = FilteredElementCollector(ldoc, view_ctx.view.Id).OfClass(Wall).WhereElementIsNotElementType()
+        else:
+            coll = FilteredElementCollector(ldoc).OfClass(Wall).WhereElementIsNotElementType()
+            if search_xy is not None:
+                ol = _make_link_outline(inv_tf, search_xy, view_ctx.z_min_filter - 2.0, view_ctx.z_max_filter + 2.0)
+                if ol is not None:
+                    try:
+                        coll = coll.WherePasses(BoundingBoxIntersectsFilter(ol))
+                    except Exception:
+                        pass
 
         for w in coll:
             try:
@@ -1181,7 +1196,13 @@ def collect_visible_linked_walls(view_ctx, links, xy_bbox=None, skip_curtain=Fal
                     continue
             except Exception:
                 pass
-            if _is_demolished_wall(w):
+            if is_host:
+                try:
+                    if w.IsHidden(view_ctx.view):
+                        continue
+                except Exception:
+                    pass
+            elif _is_demolished_wall(w):
                 continue
             if skip_curtain:
                 try:
@@ -1197,7 +1218,7 @@ def collect_visible_linked_walls(view_ctx, links, xy_bbox=None, skip_curtain=Fal
             if bb is None or bb.Min is None or bb.Max is None:
                 continue
 
-            # Check transformed Z range against active view range
+            # Check transformed Z range against active view range (filters out Underlay / other floors)
             zs = []
             xs, ys = [], []
             for x in (bb.Min.X, bb.Max.X):
@@ -1222,30 +1243,40 @@ def collect_visible_linked_walls(view_ctx, links, xy_bbox=None, skip_curtain=Fal
 
 
 def _collect_linked_column_polys(view_ctx, links, xy_bbox):
-    """Collect XY footprint polygons of visible columns in Revit Links (as obstacles for room boundary)."""
+    """Collect XY footprint polygons of visible columns in Host and Revit Links."""
     geom_opt = Options()
     geom_opt.DetailLevel = ViewDetailLevel.Fine
     geom_opt.ComputeReferences = False
     geom_opt.IncludeNonVisibleObjects = False
 
     polys = []
-    for _, ldoc, tf, inv_tf in links:
-        ol = _make_link_outline(inv_tf, xy_bbox, view_ctx.z_min_filter - 2.0, view_ctx.z_max_filter + 2.0)
+    for link_inst, ldoc, tf, inv_tf in links:
+        is_host = (link_inst is None)
+        ol = None if is_host else _make_link_outline(inv_tf, xy_bbox, view_ctx.z_min_filter - 2.0, view_ctx.z_max_filter + 2.0)
         for bic in (BuiltInCategory.OST_StructuralColumns, BuiltInCategory.OST_Columns):
             try:
-                coll = FilteredElementCollector(ldoc).OfCategory(bic).WhereElementIsNotElementType()
-                if ol is not None:
-                    coll = coll.WherePasses(BoundingBoxIntersectsFilter(ol))
+                if is_host:
+                    coll = FilteredElementCollector(ldoc, view_ctx.view.Id).OfCategory(bic).WhereElementIsNotElementType()
+                else:
+                    coll = FilteredElementCollector(ldoc).OfCategory(bic).WhereElementIsNotElementType()
+                    if ol is not None:
+                        coll = coll.WherePasses(BoundingBoxIntersectsFilter(ol))
             except Exception:
                 continue
             for col in coll:
                 try:
+                    if is_host and col.IsHidden(view_ctx.view):
+                        continue
                     bb = col.get_BoundingBox(None)
                     if bb is None:
                         continue
                     zs = [tf.OfPoint(XYZ(bb.Min.X, bb.Min.Y, bb.Min.Z)).Z, tf.OfPoint(XYZ(bb.Max.X, bb.Max.Y, bb.Max.Z)).Z]
                     if not view_ctx.wall_z_visible(min(zs), max(zs)):
                         continue
+                    if is_host and xy_bbox is not None:
+                        cbb = (bb.Min.X, bb.Min.Y, bb.Max.X, bb.Max.Y)
+                        if not bbox_overlap(cbb, xy_bbox, pad=0.2):
+                            continue
                     solids = _extract_solids(col.get_Geometry(geom_opt))
                     cps = _horizontal_face_polys(solids, tf, normal_sign=1)
                     if not cps:
@@ -1269,11 +1300,12 @@ def _collect_linked_column_polys(view_ctx, links, xy_bbox):
 
 
 def _collect_linked_separator_segs(view_ctx, links, xy_bbox):
-    """Collect Room Separation Line XY segments from Revit Links near the active view level."""
+    """Collect Room Separation Line XY segments from Host and Revit Links near active view level."""
     segs = []
     ext_ft = mm_to_feet(15.0)
     z_tol = mm_to_feet(600.0)
-    for _, ldoc, tf, _ in links:
+    for link_inst, ldoc, tf, _ in links:
+        is_host = (link_inst is None)
         try:
             coll = (
                 FilteredElementCollector(ldoc)
@@ -1283,6 +1315,12 @@ def _collect_linked_separator_segs(view_ctx, links, xy_bbox):
         except Exception:
             continue
         for elem in coll:
+            if is_host:
+                try:
+                    if elem.IsHidden(view_ctx.view):
+                        continue
+                except Exception:
+                    pass
             curve = getattr(elem, "GeometryCurve", None)
             if curve is None:
                 loc = getattr(elem, "Location", None)
@@ -1398,6 +1436,218 @@ def get_linked_room_native_region(room, tf):
             hpts = list(reversed(hpts))
         holes.append(hpts)
     return outer_pts, holes
+
+
+def _seg_seg_intersect_2d(a, b, c, d):
+    o1 = _cross(b[0] - a[0], b[1] - a[1], c[0] - a[0], c[1] - a[1])
+    o2 = _cross(b[0] - a[0], b[1] - a[1], d[0] - a[0], d[1] - a[1])
+    o3 = _cross(d[0] - c[0], d[1] - c[1], a[0] - c[0], a[1] - c[1])
+    o4 = _cross(d[0] - c[0], d[1] - c[1], b[0] - c[0], b[1] - c[1])
+    if (o1 > 0.0) != (o2 > 0.0) and (o3 > 0.0) != (o4 > 0.0):
+        return True
+    return False
+
+
+def rect_intersects_region_uv(rect_uv, outer_uv, holes_uv):
+    """Return True if pick rectangle rect_uv intersects the actual 2D room polygon (outer_uv, holes_uv)."""
+    ru0, rv0, ru1, rv1 = rect_uv
+    obb = poly_bbox(outer_uv)
+    if not bbox_overlap(rect_uv, obb, pad=1e-4):
+        return False
+
+    mid_pt = (0.5 * (ru0 + ru1), 0.5 * (rv0 + rv1))
+    # Tiny box (single-point / tight double click) -> exact point-in-room check
+    if (ru1 - ru0) < 0.05 and (rv1 - rv0) < 0.05:
+        return point_in_region(mid_pt, outer_uv, holes_uv)
+
+    # 1. Any corner or center of pick rectangle inside room region
+    rect_corners = [(ru0, rv0), (ru1, rv0), (ru1, rv1), (ru0, rv1)]
+    for pt in (mid_pt, rect_corners[0], rect_corners[1], rect_corners[2], rect_corners[3]):
+        if point_in_region(pt, outer_uv, holes_uv):
+            return True
+
+    # 2. Any vertex of room outer polygon inside pick rectangle
+    for u, v in outer_uv:
+        if ru0 <= u <= ru1 and rv0 <= v <= rv1:
+            return True
+
+    # 3. Any edge of room outer polygon crosses any edge of pick rectangle
+    rect_edges = [
+        (rect_corners[0], rect_corners[1]),
+        (rect_corners[1], rect_corners[2]),
+        (rect_corners[2], rect_corners[3]),
+        (rect_corners[3], rect_corners[0]),
+    ]
+    n = len(outer_uv)
+    for i in range(n):
+        p1 = outer_uv[i]
+        p2 = outer_uv[(i + 1) % n]
+        for r1, r2 in rect_edges:
+            if _seg_seg_intersect_2d(p1, p2, r1, r2):
+                return True
+
+    return False
+
+
+def _room_z_matches_view(room, src_doc, tf, view_ctx):
+    """Return True if room belongs to the active ViewPlan level / cut elevation."""
+    try:
+        bb = room.get_BoundingBox(None)
+    except Exception:
+        bb = None
+
+    if bb is not None and bb.Min is not None and bb.Max is not None:
+        zs = [
+            tf.OfPoint(XYZ(bb.Min.X, bb.Min.Y, bb.Min.Z)).Z,
+            tf.OfPoint(XYZ(bb.Max.X, bb.Max.Y, bb.Max.Z)).Z,
+        ]
+        z0, z1 = min(zs), max(zs)
+        if (z1 - z0) >= 0.1:
+            tol = mm_to_feet(150.0)
+            return z0 <= view_ctx.cut_z + tol and z1 >= view_ctx.cut_z - tol
+
+    # Fallback for rooms with zero/flat height: compare room Level elevation
+    try:
+        lvl_id = room.LevelId
+        if not is_invalid_id(lvl_id):
+            lvl = src_doc.GetElement(lvl_id)
+            if lvl is not None:
+                lvl_z = tf.OfPoint(XYZ(0.0, 0.0, float(lvl.Elevation))).Z
+                return abs(lvl_z - view_ctx.gen_z) <= mm_to_feet(1000.0)
+    except Exception:
+        pass
+    return False
+
+
+def collect_rooms_in_pick_rect(doc, view_ctx, sources, rect_uv, resolve_roomtag_fn):
+    """Collect all Rooms & RoomTags (from both Host and Revit Links) intersecting rect_uv."""
+    ru0, rv0, ru1, rv1 = rect_uv
+    rooms = []
+    seen = set()
+
+    def _add(li, rm):
+        lid = get_id_val(li.Id) if li is not None else 0
+        key = (lid, get_id_val(rm.Id))
+        if key not in seen:
+            seen.add(key)
+            rooms.append((li, rm))
+
+    # 1. RoomTags visible in active view (resolve both Host Rooms & Linked Rooms)
+    try:
+        rtags = (
+            FilteredElementCollector(doc, view_ctx.view.Id)
+            .OfCategory(BuiltInCategory.OST_RoomTags)
+            .WhereElementIsNotElementType()
+        )
+        for rt in rtags:
+            hit = False
+            try:
+                bb = rt.get_BoundingBox(view_ctx.view)
+                if bb is not None and bb.Min is not None and bb.Max is not None:
+                    p0 = view_ctx.pt_to_uv(bb.Min)
+                    p1 = view_ctx.pt_to_uv(bb.Max)
+                    tbb = (min(p0[0], p1[0]), min(p0[1], p1[1]), max(p0[0], p1[0]), max(p0[1], p1[1]))
+                    if bbox_overlap(rect_uv, tbb, pad=1e-4):
+                        hit = True
+            except Exception:
+                pass
+            if not hit:
+                try:
+                    hp = rt.TagHeadPosition
+                    if hp is not None:
+                        hu, hv = view_ctx.pt_to_uv(hp)
+                        if ru0 <= hu <= ru1 and rv0 <= hv <= rv1:
+                            hit = True
+                except Exception:
+                    pass
+            if hit:
+                res = resolve_roomtag_fn(doc, rt)
+                if res is not None:
+                    _add(res[0], res[1])
+    except Exception:
+        pass
+
+    # 2. Rooms directly in Host and every loaded Revit Link on the active view's level
+    view_phase_val = None
+    try:
+        vp = view_ctx.view.get_Parameter(BuiltInParameter.VIEW_PHASE)
+        if vp is not None and not is_invalid_id(vp.AsElementId()):
+            view_phase_val = get_id_val(vp.AsElementId())
+    except Exception:
+        pass
+
+    for link_inst, src_doc, tf, inv_tf in sources:
+        is_host = (link_inst is None)
+        try:
+            coll = (
+                FilteredElementCollector(src_doc)
+                .OfCategory(BuiltInCategory.OST_Rooms)
+                .WhereElementIsNotElementType()
+            )
+        except Exception:
+            continue
+
+        for rm in coll:
+            try:
+                if rm.Location is None or float(rm.Area) <= 1e-6:
+                    continue
+            except Exception:
+                continue
+
+            if is_host and view_phase_val is not None:
+                try:
+                    rp = rm.get_Parameter(BuiltInParameter.ROOM_PHASE)
+                    if rp is not None and not is_invalid_id(rp.AsElementId()):
+                        if get_id_val(rp.AsElementId()) != view_phase_val:
+                            continue
+                except Exception:
+                    pass
+
+            if not _room_z_matches_view(rm, src_doc, tf, view_ctx):
+                continue
+
+            # Fast UV bounding box reject
+            try:
+                bb = rm.get_BoundingBox(None)
+                if bb is not None and bb.Min is not None and bb.Max is not None:
+                    us, vs = [], []
+                    mid_z = 0.5 * (bb.Min.Z + bb.Max.Z)
+                    for x in (bb.Min.X, bb.Max.X):
+                        for y in (bb.Min.Y, bb.Max.Y):
+                            ph = tf.OfPoint(XYZ(x, y, mid_z))
+                            u, v = view_ctx.xy_to_uv(ph.X, ph.Y)
+                            us.append(u)
+                            vs.append(v)
+                    rbb_uv = (min(us), min(vs), max(us), max(vs))
+                    if not bbox_overlap(rect_uv, rbb_uv, pad=1e-4):
+                        continue
+            except Exception:
+                pass
+
+            # Exact 2D polygon intersection check (accurate for L-shaped / concave rooms)
+            native = get_linked_room_native_region(rm, tf)
+            if native is not None:
+                outer_xy, holes_xy = native
+                outer_uv = [view_ctx.xy_to_uv(p[0], p[1]) for p in outer_xy]
+                holes_uv = [[view_ctx.xy_to_uv(p[0], p[1]) for p in h] for h in holes_xy]
+                if rect_intersects_region_uv(rect_uv, outer_uv, holes_uv):
+                    _add(link_inst, rm)
+            else:
+                # Fallback: check center point or IsPointInRoom
+                cxy = get_linked_room_center_xy(rm, tf)
+                if cxy is not None:
+                    cu, cv = view_ctx.xy_to_uv(cxy[0], cxy[1])
+                    if ru0 <= cu <= ru1 and rv0 <= cv <= rv1:
+                        _add(link_inst, rm)
+                        continue
+                try:
+                    mid_xyz = view_ctx.uv_to_xyz(0.5 * (ru0 + ru1), 0.5 * (rv0 + rv1), view_ctx.cut_z)
+                    if rm.IsPointInRoom(inv_tf.OfPoint(mid_xyz)):
+                        _add(link_inst, rm)
+                except Exception:
+                    pass
+
+    return rooms
 
 
 class LinkRoomBoundarySolver(object):
@@ -1838,9 +2088,12 @@ def collect_existing_linked_wall_tags(doc, view_ctx, wall_info_map):
             continue
 
         for rf in refs:
-            if is_invalid_id(rf.LinkedElementId):
+            if not is_invalid_id(rf.LinkedElementId):
+                wkey = (get_id_val(rf.ElementId), get_id_val(rf.LinkedElementId))
+            elif not is_invalid_id(rf.ElementId):
+                wkey = (0, get_id_val(rf.ElementId))
+            else:
                 continue
-            wkey = (get_id_val(rf.ElementId), get_id_val(rf.LinkedElementId))
             wi = wall_info_map.get(wkey)
             if wi is not None:
                 cls = wi.classify_point_side((hp.X, hp.Y), view_ctx.cut_z)
@@ -2006,7 +2259,10 @@ def place_wall_tags_batch(
         init_pt = XYZ(fx + nx * init_off, fy + ny * init_off, view_ctx.cut_z)
 
         try:
-            link_ref = Reference(wi.wall).CreateLinkReference(wi.link_inst)
+            if wi.is_linked:
+                link_ref = Reference(wi.wall).CreateLinkReference(wi.link_inst)
+            else:
+                link_ref = Reference(wi.wall)
             tag = IndependentTag.Create(
                 doc,
                 tag_type_id,

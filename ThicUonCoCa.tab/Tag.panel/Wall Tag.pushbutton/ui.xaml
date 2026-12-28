@@ -1,6 +1,6 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Wall Tag (Revit Link)"
+        Title="Wall Tag"
         Width="600"
         SizeToContent="Height"
         ResizeMode="NoResize"
@@ -32,17 +32,16 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <!-- Header -->
         <StackPanel Grid.Row="0" Margin="0,0,0,10">
-            <TextBlock Text="WALL TAG — FILE REVIT LINK"
+            <TextBlock Text="WALL TAG"
                        FontSize="15"
                        FontWeight="Bold"
                        Foreground="#B80D57"/>
             <TextBlock x:Name="txt_view_info"
-                       Text="View hiện hành • Chỉ áp dụng cho tường trong Revit Link"
+                       Text="View hiện hành"
                        FontSize="11.5"
                        Foreground="#64748B"
                        Margin="0,2,0,0"/>
@@ -152,25 +151,8 @@
             </StackPanel>
         </Border>
 
-        <!-- Card 3: Room Selection Method -->
-        <Border Grid.Row="3" Style="{StaticResource CardBorder}">
-            <StackPanel>
-                <TextBlock Text="3. CÁCH CHỌN ROOM (CHO CHẾ ĐỘ TAG THEO ROOM)" Style="{StaticResource SectionTitle}"/>
-                <StackPanel Orientation="Horizontal">
-                    <RadioButton x:Name="rb_pick_link_room"
-                                 Content="Click chọn Room trong file Link"
-                                 GroupName="RoomPickMode"
-                                 IsChecked="True"
-                                 Margin="0,0,26,0"/>
-                    <RadioButton x:Name="rb_pick_room_tag"
-                                 Content="Quét / chọn Room Tag (nhiều phòng)"
-                                 GroupName="RoomPickMode"/>
-                </StackPanel>
-            </StackPanel>
-        </Border>
-
         <!-- Action Buttons -->
-        <Grid Grid.Row="4" Margin="0,2,0,0">
+        <Grid Grid.Row="3" Margin="0,2,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="10"/>
@@ -208,7 +190,7 @@
 
         <!-- Live Modeless Status -->
         <TextBlock x:Name="txt_live_status"
-                   Grid.Row="5"
+                   Grid.Row="4"
                    Text="Sẵn sàng — Có thể thao tác tự do trên Revit khi đang mở bảng này."
                    FontSize="11"
                    Foreground="#64748B"

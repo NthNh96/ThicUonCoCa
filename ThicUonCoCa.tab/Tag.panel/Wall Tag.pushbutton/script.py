@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Wall Tag tool for Revit Link walls (Modeless WPF + ExternalEvent)."""
+"""Wall Tag tool for Host & Revit Link walls (Modeless WPF + ExternalEvent)."""
 from __future__ import division, print_function
 
 __persistentengine__ = True
@@ -37,13 +37,14 @@ from Autodesk.Revit.DB import (
     RevitLinkInstance,
     SketchPlane,
     Transaction,
+    Transform,
     ViewPlan,
     XYZ,
 )
 from Autodesk.Revit.DB.Architecture import Room, RoomTag
 from Autodesk.Revit.Exceptions import OperationCanceledException
 from Autodesk.Revit.UI import ExternalEvent, IExternalEventHandler
-from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectSnapTypes, ObjectType
+from Autodesk.Revit.UI.Selection import ObjectSnapTypes, PickBoxStyle
 
 from pyrevit import forms, revit
 
@@ -61,11 +62,13 @@ from wall_tag_engine import (
     TagWarningSwallower,
     ViewPlanContext,
     collect_existing_linked_wall_tags,
+    collect_rooms_in_pick_rect,
     collect_visible_linked_walls,
     find_nearest_linked_wall_for_click,
     get_id_val,
     get_linked_room_xy_bbox,
     get_loaded_links_in_view,
+    get_wall_sources_in_view,
     is_invalid_id,
     is_target_already_tagged,
     mm_to_feet,
@@ -99,7 +102,6 @@ DEFAULT_CONFIG = {
     "gap_mm": 1.2,
     "min_len_mm": 300.0,
     "skip_existing": True,
-    "room_pick_mode": u"link_room",
 }
 
 
@@ -227,7 +229,7 @@ def _focus_revit_window():
 
 def _show_info(msg, is_error=False):
     icon = MessageBoxImage.Error if is_error else MessageBoxImage.Information
-    MessageBox.Show(to_unicode(msg), u"Wall Tag (Revit Link)", MessageBoxButton.OK, icon)
+    MessageBox.Show(to_unicode(msg), u"Wall Tag", MessageBoxButton.OK, icon)
 
 
 # ============================================================================
@@ -313,93 +315,51 @@ def _resolve_tag_type_id_in_doc(document, label, saved_id):
 
 
 # ============================================================================
-# SELECTION FILTERS FOR LINKED ROOMS & LINKED ROOM TAGS
+# SELECTION FILTERS & ROOM RESOLUTION (HOST + LINK)
 # ============================================================================
-class LinkedRoomSelectionFilter(ISelectionFilter):
-    """Allow selecting Rooms inside loaded Revit Link instances."""
-
-    def __init__(self, host_doc):
-        self.host_doc = host_doc
-
-    def AllowElement(self, elem):
-        return isinstance(elem, RevitLinkInstance)
-
-    def AllowReference(self, reference, position):
-        try:
-            if reference is None or is_invalid_id(reference.LinkedElementId):
-                return False
-            li = self.host_doc.GetElement(reference.ElementId)
-            if not isinstance(li, RevitLinkInstance):
-                return False
-            ldoc = li.GetLinkDocument()
-            if ldoc is None:
-                return False
-            lelem = ldoc.GetElement(reference.LinkedElementId)
-            if lelem is None or lelem.Category is None:
-                return False
-            if get_id_val(lelem.Category.Id) != int(BuiltInCategory.OST_Rooms):
-                return False
-            return float(getattr(lelem, "Area", 0.0)) > 1e-6
-        except Exception:
-            return False
-
-
-class LinkedRoomTagSelectionFilter(ISelectionFilter):
-    """Allow selecting Host RoomTags that tag a Room inside a Revit Link."""
-
-    def __init__(self, host_doc):
-        self.host_doc = host_doc
-
-    def AllowElement(self, elem):
-        try:
-            if not isinstance(elem, RoomTag):
-                return False
-            trid = getattr(elem, "TaggedRoomId", None)
-            if trid is None:
-                return False
-            if is_invalid_id(trid.LinkInstanceId) or is_invalid_id(trid.LinkedElementId):
-                return False
-            li = self.host_doc.GetElement(trid.LinkInstanceId)
-            if not isinstance(li, RevitLinkInstance):
-                return False
-            ldoc = li.GetLinkDocument()
-            if ldoc is None:
-                return False
-            rm = ldoc.GetElement(trid.LinkedElementId)
-            return rm is not None and float(getattr(rm, "Area", 0.0)) > 1e-6
-        except Exception:
-            return False
-
-    def AllowReference(self, reference, position):
+def _is_usable_room(rm):
+    try:
+        return isinstance(rm, Room) and float(getattr(rm, "Area", 0.0)) > 1e-6
+    except Exception:
         return False
 
 
-def _resolve_linked_room_from_roomtag(host_doc, rtag):
+def _resolve_room_from_roomtag(host_doc, rtag):
+    """Return (link_inst_or_None, room) from a RoomTag (supports both Host Room and Linked Room)."""
     try:
+        # 1. Check LinkElementId on TaggedRoomId
         trid = getattr(rtag, "TaggedRoomId", None)
-        if trid is None or is_invalid_id(trid.LinkInstanceId) or is_invalid_id(trid.LinkedElementId):
-            return None
-        li = host_doc.GetElement(trid.LinkInstanceId)
-        if not isinstance(li, RevitLinkInstance):
-            return None
-        ldoc = li.GetLinkDocument()
-        if ldoc is None:
-            return None
-        rm = ldoc.GetElement(trid.LinkedElementId)
-        if isinstance(rm, Room) and float(getattr(rm, "Area", 0.0)) > 1e-6:
-            return (li, rm)
+        if trid is not None:
+            if not is_invalid_id(trid.LinkInstanceId) and not is_invalid_id(trid.LinkedElementId):
+                li = host_doc.GetElement(trid.LinkInstanceId)
+                if isinstance(li, RevitLinkInstance):
+                    ldoc = li.GetLinkDocument()
+                    if ldoc is not None:
+                        rm = ldoc.GetElement(trid.LinkedElementId)
+                        if _is_usable_room(rm):
+                            return (li, rm)
+            if not is_invalid_id(trid.HostElementId):
+                rm = host_doc.GetElement(trid.HostElementId)
+                if _is_usable_room(rm):
+                    return (None, rm)
+
+        # 2. Direct Host Room property fallback
+        rm_direct = getattr(rtag, "Room", None)
+        if _is_usable_room(rm_direct):
+            return (None, rm_direct)
     except Exception:
         pass
     return None
 
 
-def collect_preselected_linked_rooms(uidoc, doc):
-    """Detect any currently selected Linked Rooms or RoomTags pointing to Linked Rooms."""
+def collect_preselected_rooms(uidoc, doc):
+    """Detect any currently selected Host Rooms, Host/Link RoomTags, or Linked Rooms."""
     rooms = []
     seen = set()
 
     def _add(li, rm):
-        key = (get_id_val(li.Id), get_id_val(rm.Id))
+        lid = get_id_val(li.Id) if li is not None else 0
+        key = (lid, get_id_val(rm.Id))
         if key not in seen:
             seen.add(key)
             rooms.append((li, rm))
@@ -407,8 +367,10 @@ def collect_preselected_linked_rooms(uidoc, doc):
     try:
         for eid in uidoc.Selection.GetElementIds():
             el = doc.GetElement(eid)
-            if isinstance(el, RoomTag):
-                res = _resolve_linked_room_from_roomtag(doc, el)
+            if isinstance(el, Room) and _is_usable_room(el):
+                _add(None, el)
+            elif isinstance(el, RoomTag):
+                res = _resolve_room_from_roomtag(doc, el)
                 if res is not None:
                     _add(res[0], res[1])
     except Exception:
@@ -425,7 +387,7 @@ def collect_preselected_linked_rooms(uidoc, doc):
             if ldoc is None:
                 continue
             lelem = ldoc.GetElement(rf.LinkedElementId)
-            if isinstance(lelem, Room) and float(getattr(lelem, "Area", 0.0)) > 1e-6:
+            if _is_usable_room(lelem):
                 _add(li, lelem)
     except Exception:
         pass
@@ -434,85 +396,61 @@ def collect_preselected_linked_rooms(uidoc, doc):
 
 
 # ============================================================================
-# MODE 1: TAG ALL INTERIOR WALLS IN SELECTED LINKED ROOMS
+# MODE 1: TAG ALL INTERIOR WALLS IN SELECTED ROOMS (HOST + LINK)
 # ============================================================================
-def _pick_linked_rooms(uidoc, doc, pick_mode):
-    rooms = []
-    seen = set()
+def _pick_rooms_by_rectangle(uidoc, doc, view_ctx, sources):
+    """Drag a rectangle (PickBox) to select one or many Rooms / RoomTags across both Host and Revit Links."""
+    _ensure_active_sketch_plane(doc, view_ctx)
+    prompt = u"Quét hình chữ nhật chọn nhiều Room / Room Tag (Host & Link) — ESC để hủy"
+    try:
+        box = uidoc.Selection.PickBox(PickBoxStyle.Crossing, prompt)
+    except OperationCanceledException:
+        return None
+    except Exception:
+        return None
 
-    def _add(li, rm):
-        key = (get_id_val(li.Id), get_id_val(rm.Id))
-        if key not in seen:
-            seen.add(key)
-            rooms.append((li, rm))
+    if box is None:
+        return None
 
-    if pick_mode == u"room_tag":
-        prompt = u"Quét hoặc Click chọn các Room Tag (thuộc file Link) rồi nhấn Finish trên Options Bar"
-        try:
-            refs = uidoc.Selection.PickObjects(
-                ObjectType.Element,
-                LinkedRoomTagSelectionFilter(doc),
-                prompt,
-            )
-        except OperationCanceledException:
-            return []
-        for r in refs:
-            el = doc.GetElement(r.ElementId)
-            res = _resolve_linked_room_from_roomtag(doc, el)
-            if res is not None:
-                _add(res[0], res[1])
-    else:
-        prompt = u"Click chọn các Room trong file Revit Link rồi nhấn Finish trên Options Bar (ESC để hủy)"
-        try:
-            refs = uidoc.Selection.PickObjects(
-                ObjectType.LinkedElement,
-                LinkedRoomSelectionFilter(doc),
-                prompt,
-            )
-        except OperationCanceledException:
-            return []
-        for r in refs:
-            if is_invalid_id(r.LinkedElementId):
-                continue
-            li = doc.GetElement(r.ElementId)
-            if not isinstance(li, RevitLinkInstance):
-                continue
-            ldoc = li.GetLinkDocument()
-            if ldoc is None:
-                continue
-            rm = ldoc.GetElement(r.LinkedElementId)
-            if isinstance(rm, Room) and float(getattr(rm, "Area", 0.0)) > 1e-6:
-                _add(li, rm)
-
-    return rooms
+    u1, v1 = view_ctx.pt_to_uv(box.Min)
+    u2, v2 = view_ctx.pt_to_uv(box.Max)
+    rect_uv = (min(u1, u2), min(v1, v2), max(u1, u2), max(v1, v2))
+    return collect_rooms_in_pick_rect(doc, view_ctx, sources, rect_uv, _resolve_room_from_roomtag)
 
 
-def run_room_mode(uidoc, doc, view_ctx, links, cfg, ext_id, int_id):
-    preselected = collect_preselected_linked_rooms(uidoc, doc)
+def run_room_mode(uidoc, doc, view_ctx, sources, cfg, ext_id, int_id):
+    preselected = collect_preselected_rooms(uidoc, doc)
     if preselected:
         selected_rooms = preselected
     else:
         _focus_revit_window()
-        selected_rooms = _pick_linked_rooms(uidoc, doc, cfg["room_pick_mode"])
+        selected_rooms = _pick_rooms_by_rectangle(uidoc, doc, view_ctx, sources)
+        if selected_rooms is None:
+            return u"Đã hủy quét chọn Room."
 
     if not selected_rooms:
-        return u"Đã hủy chọn Room."
+        _show_info(u"Không tìm thấy Room hoặc Room Tag nào (Host / Link) trong vùng đã quét.")
+        return u"Không tìm thấy Room nào trong vùng đã quét."
 
     pad_ft = mm_to_feet(2500.0)
     r_x0, r_y0, r_x1, r_y1 = 1e18, 1e18, -1e18, -1e18
     link_tf_map = {}
-    for li, _, tf, _ in links:
-        link_tf_map[get_id_val(li.Id)] = tf
+    for li, _, tf, _ in sources:
+        if li is not None:
+            link_tf_map[get_id_val(li.Id)] = tf
 
     room_entries = []
     for li, rm in selected_rooms:
-        lid = get_id_val(li.Id)
-        tf = link_tf_map.get(lid)
-        if tf is None:
-            try:
-                tf = li.GetTotalTransform()
-            except Exception:
-                tf = li.GetTransform()
+        if li is None:
+            tf = Transform.Identity
+        else:
+            lid = get_id_val(li.Id)
+            tf = link_tf_map.get(lid)
+            if tf is None:
+                try:
+                    tf = li.GetTotalTransform()
+                except Exception:
+                    tf = li.GetTransform()
         bb = get_linked_room_xy_bbox(rm, tf)
         if bb is not None:
             r_x0 = min(r_x0, bb[0])
@@ -527,16 +465,16 @@ def run_room_mode(uidoc, doc, view_ctx, links, cfg, ext_id, int_id):
 
     solver = LinkRoomBoundarySolver(
         view_ctx,
-        links,
+        sources,
         xy_bbox=search_xy,
         skip_curtain=False,
     )
 
     if not solver.wall_infos:
         _show_info(
-            u"Không tìm thấy tường nào trong file Revit Link cắt qua mặt phẳng View hiện hành quanh các Room đã chọn."
+            u"Không tìm thấy tường nào (Host hoặc Revit Link) cắt qua mặt phẳng View hiện hành quanh các Room đã chọn."
         )
-        return u"Không tìm thấy tường Link quanh Room đã chọn."
+        return u"Không tìm thấy tường quanh Room đã chọn."
 
     wall_info_map = dict((wi.key, wi) for wi in solver.wall_infos)
     tagged_sides, existing_uv_rects = collect_existing_linked_wall_tags(doc, view_ctx, wall_info_map)
@@ -571,7 +509,7 @@ def run_room_mode(uidoc, doc, view_ctx, links, cfg, ext_id, int_id):
 
     created = []
     failed_tags = 0
-    t = Transaction(doc, "Wall Tag - Theo Room (Revit Link)")
+    t = Transaction(doc, "Wall Tag - Theo Room")
     t.Start()
     try:
         fail_opt = t.GetFailureHandlingOptions()
@@ -607,7 +545,7 @@ def run_room_mode(uidoc, doc, view_ctx, links, cfg, ext_id, int_id):
 
 
 # ============================================================================
-# MODE 2: CONTINUOUS CLICK ON WALL FACE SIDE
+# MODE 2: CONTINUOUS CLICK ON WALL FACE SIDE (HOST + LINK)
 # ============================================================================
 def _ensure_active_sketch_plane(doc, view_ctx):
     try:
@@ -630,7 +568,7 @@ def _ensure_active_sketch_plane(doc, view_ctx):
         return False
 
 
-def run_click_mode(uidoc, doc, view_ctx, links, cfg, ext_id, int_id):
+def run_click_mode(uidoc, doc, view_ctx, sources, cfg, ext_id, int_id):
     _ensure_active_sketch_plane(doc, view_ctx)
 
     search_xy = None
@@ -641,18 +579,18 @@ def run_click_mode(uidoc, doc, view_ctx, links, cfg, ext_id, int_id):
 
     wall_infos = collect_visible_linked_walls(
         view_ctx,
-        links,
+        sources,
         xy_bbox=search_xy,
         skip_curtain=False,
     )
     if not wall_infos:
         _show_info(
-            u"Không tìm thấy bức tường nào trong file Revit Link hiển thị tại View hiện hành."
+            u"Không tìm thấy bức tường nào (Host hoặc Revit Link) hiển thị tại View hiện hành."
         )
-        return u"Không tìm thấy tường trong Revit Link tại View hiện hành."
+        return u"Không tìm thấy tường tại View hiện hành."
 
     max_search_ft = max(mm_to_feet(1500.0), view_ctx.paper_mm_to_ft(15.0))
-    prompt = u"Click vào phía mặt tường (file Revit Link) cần gắn Wall Tag — Nhấn ESC để kết thúc"
+    prompt = u"Click vào phía mặt tường (Host hoặc Revit Link) cần gắn Wall Tag — Nhấn ESC để kết thúc"
     _focus_revit_window()
 
     count_ext = 0
@@ -674,7 +612,7 @@ def run_click_mode(uidoc, doc, view_ctx, links, cfg, ext_id, int_id):
         if tgt is None:
             continue
 
-        t = Transaction(doc, "Wall Tag - Click mặt tường (Revit Link)")
+        t = Transaction(doc, "Wall Tag - Click mặt tường")
         t.Start()
         try:
             fail_opt = t.GetFailureHandlingOptions()
@@ -746,14 +684,7 @@ class WallTagEventHandler(IExternalEventHandler):
                 return
 
             links = get_loaded_links_in_view(doc, view)
-            if not links:
-                _show_info(
-                    u"Không tìm thấy file Revit Link nào đang hiển thị trong View hiện hành.\n"
-                    u"Tool Wall Tag chỉ áp dụng cho tường thuộc file Revit Link."
-                )
-                win.set_busy(False, u"Không có Revit Link hiển thị trong View hiện hành.")
-                return
-
+            sources = get_wall_sources_in_view(doc, view, include_host=True, include_links=True)
             win.update_view_header(view, len(links))
 
             ext_id = _resolve_tag_type_id_in_doc(doc, cfg["ext_tag_label"], cfg["ext_elem_id"])
@@ -768,9 +699,9 @@ class WallTagEventHandler(IExternalEventHandler):
             view_ctx = ViewPlanContext(doc, view)
 
             if act == "room":
-                status_msg = run_room_mode(uidoc, doc, view_ctx, links, cfg, ext_id, int_id)
+                status_msg = run_room_mode(uidoc, doc, view_ctx, sources, cfg, ext_id, int_id)
             elif act == "click":
-                status_msg = run_click_mode(uidoc, doc, view_ctx, links, cfg, ext_id, int_id)
+                status_msg = run_click_mode(uidoc, doc, view_ctx, sources, cfg, ext_id, int_id)
             else:
                 status_msg = u"Sẵn sàng."
 
@@ -809,11 +740,6 @@ class WallTagWindow(forms.WPFWindow):
         self.tb_min_len_mm.Text = u"{}".format(int(round(float(cfg.get("min_len_mm", 300.0)))))
         self.chk_skip_existing.IsChecked = bool(cfg.get("skip_existing", True))
 
-        if cfg.get("room_pick_mode", u"link_room") == u"room_tag":
-            self.rb_pick_room_tag.IsChecked = True
-        else:
-            self.rb_pick_link_room.IsChecked = True
-
         self.btn_mode_room.Click += self._on_mode_room
         self.btn_mode_click.Click += self._on_mode_click
         self.btn_cancel.Click += self._on_cancel
@@ -827,10 +753,10 @@ class WallTagWindow(forms.WPFWindow):
         except Exception:
             pass
 
-    def update_view_header(self, view, links_count):
+    def update_view_header(self, view, links_count=0):
         try:
-            self.txt_view_info.Text = u"View: {} (1:{}) • {} Revit Link đang hiển thị".format(
-                to_unicode(view.Name), int(view.Scale), links_count
+            self.txt_view_info.Text = u"View: {} (1:{})".format(
+                to_unicode(view.Name), int(view.Scale)
             )
         except Exception:
             pass
@@ -915,14 +841,13 @@ class WallTagWindow(forms.WPFWindow):
             "gap_mm": gap_mm,
             "min_len_mm": min_len_mm,
             "skip_existing": bool(self.chk_skip_existing.IsChecked),
-            "room_pick_mode": u"room_tag" if bool(self.rb_pick_room_tag.IsChecked) else u"link_room",
         }
 
     def _on_mode_room(self, sender, args):
         cfg = self._collect_cfg()
         if cfg is None:
             return
-        self.set_busy(True, u"Đang chờ chọn Room / Room Tag trong Revit (nhấn Finish hoặc ESC)...")
+        self.set_busy(True, u"Quét hình chữ nhật chọn Room / Room Tag (Host & Link) trên View (ESC để hủy)...")
         self.handler.request("room", cfg)
         self.ext_event.Raise()
 
@@ -971,19 +896,12 @@ def main():
         _show_info(u"Vui lòng mở View Mặt bằng (Floor Plan / Ceiling Plan / Area Plan) trước khi chạy Wall Tag.")
         return
 
-    links = get_loaded_links_in_view(doc, active_view)
-    if not links:
-        _show_info(
-            u"Không tìm thấy file Revit Link nào đang hiển thị trong View hiện hành.\n"
-            u"Tool Wall Tag chỉ áp dụng cho tường thuộc file Revit Link."
-        )
-        return
-
     tag_items = collect_wall_tag_types(doc)
     if not tag_items:
         _show_info(u"Dự án hiện tại chưa load Family Wall Tag (OST_WallTags) nào.")
         return
 
+    links = get_loaded_links_in_view(doc, active_view)
     xaml_path = os.path.join(_HERE, "ui.xaml")
     handler = WallTagEventHandler()
     ext_event = ExternalEvent.Create(handler)

@@ -1,0 +1,8 @@
+title: "Edit Wall"
+tooltip: >-
+  Tự động chỉnh sửa cấu tạo lớp (Edit Assembly / CompoundStructure) cho Basic Wall Type (Revit 2024):
+  - Lọc nhanh Wall Type theo tên (mặc định "内壁", có thể chỉnh sửa linh hoạt để chọn mọi Type khác hoặc lấy từ tường chọn trên View).
+  - Chia đôi lớp Structure [1] trong Core Boundary thành 2 lớp bằng nhau, giữ nguyên Material gốc của Structure [1].
+  - Tự động chuẩn hóa Function các lớp ngoài Core (giữ nguyên Material, Thickness và Wraps): 1 lớp → Finish 1 [4]; 2 lớp (từ Core ra) → Substrate [2], Finish 1 [4]; ≥3 lớp (từ Core ra) → Substrate [2], Finish 1 [4], Finish 2 [5].
+  - Xem trước trực quan bảng so sánh cấu tạo lớp Trước → Sau và gom toàn bộ thay đổi vào 1 bước Undo.
+context: doc-project
