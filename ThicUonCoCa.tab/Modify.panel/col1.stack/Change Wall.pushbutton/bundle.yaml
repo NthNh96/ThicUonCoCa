@@ -1,0 +1,7 @@
+title: "Change Wall"
+tooltip: >-
+  Đổi nhanh loại tường (Wall Type) cho các tường Basic Wall đang chọn sang loại khác có sẵn trong dự án (Revit 2024):
+  - Bảng Modeless cho phép vừa mở tool vừa thao tác, chọn tường trực tiếp trên Revit và tự động cập nhật theo thời gian thực.
+  - Hiển thị trực quan cột Tag tường (Tag ngoài/Tag trong + ký hiệu parameter GW) và Tên tường cho cả Tường đang chọn lẫn Tường khác trong project.
+  - Hỗ trợ gõ tìm kiếm nhanh theo Tag tường hoặc Tên tường và đổi hàng loạt tường Basic Wall trong 1 bước Undo.
+context: doc-project

@@ -1,0 +1,294 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Change Wall — Đổi loại tường Basic Wall"
+        Width="560"
+        Height="640"
+        MinWidth="450"
+        MinHeight="460"
+        ResizeMode="CanResizeWithGrip"
+        WindowStartupLocation="CenterScreen"
+        Background="#F7F8FA"
+        FontFamily="Segoe UI"
+        FontSize="12.5">
+    <Window.Resources>
+        <Style TargetType="Border" x:Key="TableCardBorder">
+            <Setter Property="BorderBrush" Value="#CBD5E1"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="5"/>
+            <Setter Property="Background" Value="#FFFFFF"/>
+        </Style>
+        <Style TargetType="Button" x:Key="SmallToolBtn">
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="Padding" Value="10,0"/>
+            <Setter Property="Background" Value="#FFFFFF"/>
+            <Setter Property="BorderBrush" Value="#CBD5E1"/>
+            <Setter Property="Foreground" Value="#334155"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Row 0: Section 1 Header - Tường đang chọn -->
+        <Grid Grid.Row="0" Margin="0,0,0,6">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="Tường đang chọn"
+                           FontSize="14"
+                           FontWeight="Bold"
+                           Foreground="#B80D57"
+                           VerticalAlignment="Center"/>
+                <Border x:Name="bd_selected_badge"
+                        Background="#FCE3EE"
+                        CornerRadius="4"
+                        Padding="7,2"
+                        Margin="8,0,0,0"
+                        VerticalAlignment="Center">
+                    <TextBlock x:Name="txt_selected_count"
+                               Text="0 tường"
+                               FontSize="11"
+                               FontWeight="SemiBold"
+                               Foreground="#B80D57"/>
+                </Border>
+            </StackPanel>
+
+            <Button x:Name="btn_refresh"
+                    Grid.Column="1"
+                    Style="{StaticResource SmallToolBtn}"
+                    ToolTip="Làm mới danh sách tường và lựa chọn hiện tại từ Revit"
+                    Content="Làm mới"/>
+        </Grid>
+
+        <!-- Row 1: Section 1 Table - Tường đang chọn -->
+        <Border Grid.Row="1" Style="{StaticResource TableCardBorder}" Margin="0,0,0,14">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <!-- Table Header -->
+                <Border Grid.Row="0"
+                        Background="#F1F5F9"
+                        BorderBrush="#CBD5E1"
+                        BorderThickness="0,0,0,1"
+                        CornerRadius="4,4,0,0">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="0.95*"/>
+                            <ColumnDefinition Width="1"/>
+                            <ColumnDefinition Width="1.25*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <TextBlock Grid.Column="0"
+                                   Text="Tag tường"
+                                   Margin="10,7,8,7"
+                                   FontSize="12"
+                                   FontWeight="Bold"
+                                   Foreground="#1E293B"/>
+
+                        <Border Grid.Column="1" Background="#CBD5E1"/>
+
+                        <TextBlock Grid.Column="2"
+                                   Text="Tên tường"
+                                   Margin="10,7,8,7"
+                                   FontSize="12"
+                                   FontWeight="Bold"
+                                   Foreground="#1E293B"/>
+                    </Grid>
+                </Border>
+
+                <!-- Selected Wall Rows -->
+                <ScrollViewer Grid.Row="1"
+                              MaxHeight="116"
+                              VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="sp_selected_walls"/>
+                </ScrollViewer>
+            </Grid>
+        </Border>
+
+        <!-- Row 2: Section 2 Header & Quick Search - Tường khác trong project -->
+        <StackPanel Grid.Row="2" Margin="0,0,0,7">
+            <Grid Margin="0,0,0,6">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <TextBlock Grid.Column="0"
+                           Text="Tường khác trong project"
+                           FontSize="14"
+                           FontWeight="Bold"
+                           Foreground="#B80D57"
+                           VerticalAlignment="Center"/>
+
+                <TextBlock x:Name="txt_other_count"
+                           Grid.Column="1"
+                           Text="0 loại tường"
+                           FontSize="11.5"
+                           FontWeight="SemiBold"
+                           Foreground="#1B6E5E"
+                           VerticalAlignment="Center"/>
+            </Grid>
+
+            <!-- Quick Search Input -->
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <Grid Grid.Column="0">
+                    <TextBox x:Name="tb_search"
+                             Height="29"
+                             VerticalContentAlignment="Center"
+                             Padding="9,0,8,0"
+                             Background="#FFFFFF"
+                             BorderBrush="#CBD5E1"
+                             Foreground="#0F172A"
+                             FontSize="12.3"/>
+                    <TextBlock x:Name="txt_search_hint"
+                               Text="Gõ chữ để tìm kiếm nhanh theo Tag tường hoặc Tên tường..."
+                               IsHitTestVisible="False"
+                               VerticalAlignment="Center"
+                               Margin="11,0,10,0"
+                               FontSize="11.8"
+                               Foreground="#94A3B8"/>
+                </Grid>
+
+                <Button x:Name="btn_clear_search"
+                        Grid.Column="1"
+                        Style="{StaticResource SmallToolBtn}"
+                        Height="29"
+                        Margin="6,0,0,0"
+                        Content="Xóa"/>
+            </Grid>
+        </StackPanel>
+
+        <!-- Row 3: Section 2 Table - Tường khác trong project -->
+        <Border Grid.Row="3" Style="{StaticResource TableCardBorder}" Margin="0,0,0,12">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <!-- Table Header -->
+                <Border Grid.Row="0"
+                        Background="#F1F5F9"
+                        BorderBrush="#CBD5E1"
+                        BorderThickness="0,0,0,1"
+                        CornerRadius="4,4,0,0">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="0.95*"/>
+                            <ColumnDefinition Width="1"/>
+                            <ColumnDefinition Width="1.25*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <TextBlock Grid.Column="0"
+                                   Text="Tag tường"
+                                   Margin="10,7,8,7"
+                                   FontSize="12"
+                                   FontWeight="Bold"
+                                   Foreground="#1E293B"/>
+
+                        <Border Grid.Column="1" Background="#CBD5E1"/>
+
+                        <TextBlock Grid.Column="2"
+                                   Text="Tên tường"
+                                   Margin="10,7,8,7"
+                                   FontSize="12"
+                                   FontWeight="Bold"
+                                   Foreground="#1E293B"/>
+                    </Grid>
+                </Border>
+
+                <!-- Project Wall Types Rows -->
+                <ScrollViewer x:Name="sv_other_walls"
+                              Grid.Row="1"
+                              VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="sp_other_walls"/>
+                </ScrollViewer>
+            </Grid>
+        </Border>
+
+        <!-- Row 4: Footer Status & Action Buttons -->
+        <Grid Grid.Row="4">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="116"/>
+                <ColumnDefinition Width="8"/>
+                <ColumnDefinition Width="88"/>
+            </Grid.ColumnDefinitions>
+
+            <Grid Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <TextBlock x:Name="txt_status_prefix"
+                           Grid.Column="0"
+                           Text=""
+                           Visibility="Collapsed"
+                           VerticalAlignment="Top"
+                           Margin="0,0,5,0"
+                           FontSize="11.5"
+                           Foreground="#475569"/>
+
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock x:Name="txt_status"
+                               Text="Chọn Basic Wall trên Revit rồi chọn loại tường muốn đổi."
+                               FontSize="11.5"
+                               Foreground="#475569"
+                               TextWrapping="Wrap"/>
+                    <TextBlock x:Name="txt_status_line2"
+                               Text=""
+                               Visibility="Collapsed"
+                               Margin="0,2,0,0"
+                               FontSize="11.5"
+                               Foreground="#475569"
+                               TextWrapping="Wrap"/>
+                </StackPanel>
+            </Grid>
+
+            <Button x:Name="btn_change"
+                    Grid.Column="1"
+                    Height="35"
+                    Background="#E11D74"
+                    BorderBrush="#B80D57"
+                    Foreground="#FFFFFF"
+                    FontWeight="Bold"
+                    FontSize="12.5"
+                    Cursor="Hand"
+                    Content="Đổi tường"/>
+
+            <Button x:Name="btn_close"
+                    Grid.Column="3"
+                    Height="35"
+                    Background="#FFFFFF"
+                    BorderBrush="#CBD5E1"
+                    Foreground="#334155"
+                    FontWeight="SemiBold"
+                    FontSize="12.5"
+                    Cursor="Hand"
+                    IsCancel="True"
+                    Content="Đóng"/>
+        </Grid>
+    </Grid>
+</Window>
